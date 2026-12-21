@@ -21,6 +21,7 @@ Covenant is a language for data contracts between services: what a payload must 
 - Write tests alongside every feature: at least one passing program and one program that triggers each error/warning.
 - Every example program in this file must exist as a test and must pass.
 - Commit to git after each working stage. Keep this file consistent when decisions change: update it in the same commit.
+- Update `README.md` at the end of every stage so it describes what currently works (see README below). Never describe features that don't exist yet as working.
 - When an implementation choice differs from the approved proposal, log it in `DEVIATIONS.md` (what changed and why).
 - Use synthetic data only. Never read or commit anything in `private/`.
 - Timeboxes: if a stage runs well past its estimate, stop and report rather than pushing on.
@@ -183,6 +184,18 @@ Planned theorems, from the proposal:
 - candidate: if a connection check passes and the producer accepts a payload, the consumer accepts it.
 
 **Before stage 7, show the user the formal statements and the definitions they depend on, and wait for approval before writing proofs.** The model covers the core only (after desugaring). The Lean model does not prove the Z3 encoding faithful; say so in the README and `DEVIATIONS.md`.
+
+## README
+The README is part of what gets graded (the professor inspects the repo). It should contain:
+- what Covenant is (2–3 sentences) and a short example contract;
+- install and build (`make`, requirements: Racket 9.3 with Rhombus, Z3, optionally Lean);
+- how to run things: `make test`, `make lean`, and the CLI once it exists;
+- what works now, stage by stage, with pointers to example programs;
+- how correctness is checked: the tests, counterexample replay, random testing, the Lean theorems, and the limits (the list bound N, and that Lean does not prove the Z3 encoding faithful);
+- known limitations and pointers to `DEVIATIONS.md`;
+- attribution: infrastructure adapted from Tally, which adapted it from the CSCI 1730 Pricing Rules starter kit.
+
+The README is user-facing prose, and the professor is allergic to AI-written prose. Keep it short and factual, and flag it for the user to review and rewrite in his own words before the final submission.
 
 ## Open questions (decide with the user before the stage that needs them)
 - **Migrations:** are fields a migration does not mention copied unchanged? (Stage 4.) Exact syntax for building objects and lists, `MAP(x IN l: e)` and `IF c THEN e ELSE e`.

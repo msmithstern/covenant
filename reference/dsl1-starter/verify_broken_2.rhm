@@ -1,0 +1,11 @@
+#lang pricing/check
+
+// In broken_2.rhm, both gold and silver membership can't apply.
+// The verifier should report that one conflict.
+
+import: "broken_2.rhm" as shop
+
+def reachability = check_reachability(shop.the_rule_set)
+for (r in reachability): println(describe(r))
+check: reachability.length() ~is 1
+check: reachability[0] is_a Unreachable ~is #true

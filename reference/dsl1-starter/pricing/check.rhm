@@ -1,0 +1,50 @@
+#lang rhombus
+
+// Language module for `#lang pricing/check`: Rhombus, plus the names
+// that a test or verify file uses.
+//
+//   Cart, Line, Customer, price_cart     pricing a cart
+//   dollars                              a price as text
+//   verify_mutual_exclusion, check_reachability, check_clamp_activation,
+//   describe, and the result types       the analyses
+//
+// The reader in check.rkt makes each file report its checks when it ends.
+
+import:
+  "check.rkt" as stub
+  "semantics.rhm" open
+  "verifier.rhm" open
+  lib("raco/testing.rkt") as testing
+
+// An amount of money as text, rounded to the cent: dollars(27/5) is
+// "$5.40". Tests compare prices as text because a price is an exact
+// rational and a literal such as 5.40 is a float.
+fun dollars(amount) :: String:
+  let exact = exact_decimal(amount)
+  unless exact
+  | error(~who: #'dollars, "not an amount of money: " +& repr(amount))
+  let cents = round_money(math.abs(exact)) * 100
+  let c = cents mod 100
+  (if exact < 0 | "-" | "") +& "$" +& (cents div 100) +& "." +& (if c < 10 | "0" | "") +& c
+
+// The reader in check.rkt adds a call to this at the end of every
+// `#lang pricing/check` file. It reports the checks, and exits with a
+// non-zero status if any failed.
+fun #{#%finish_checks}():
+  testing.#{test-report}(#{#:display?}: #true, #{#:exit?}: #true)
+  #void
+
+export:
+  all_from(.stub)
+  Cart Line Customer
+  PricedLine PricedCart
+  price_cart
+  dollars
+  VerifyResult Pass Conflict Unreachable ClampActivation
+  Undetermined SolverGaveUp BoundReached
+  Witness Candidate
+  verify_mutual_exclusion
+  check_reachability
+  check_clamp_activation
+  describe
+  #{#%finish_checks}

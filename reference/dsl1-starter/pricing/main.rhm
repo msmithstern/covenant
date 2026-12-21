@@ -1,0 +1,54 @@
+#lang rhombus
+
+// Rhombus-level language module for `#lang pricing`: Rhombus (through
+// main.rkt), the names in semantics.rhm, and the forms `rule` and
+// `rule_set`, which expand to calls of the `Rule` and `RuleSet`
+// constructors.
+
+import:
+  rhombus/meta open
+  "main.rkt"
+  "semantics.rhm" open
+
+
+// ----- Surface macros -----
+
+// `rule <name>:
+//    scope: <line|cart>
+//    when: <Cond expression>
+//    effect: <Effect expression>`
+// expands to `def <name> = Rule(#'<name>, #'<scope>, <cond>, <effect>)`.
+// `Rule` itself checks the scope, the condition, and the effect.
+defn.macro 'rule $name:
+              scope: $scp
+              when: $cnd
+              effect: $eff':
+  'def $name = Rule(#'$name, #'$scp, $cnd, $eff)'
+
+// `rule_set <name>:
+//    rules: [<id>, <id>, ...]
+//    line_combiner: <combiner>
+//    cart_combiner: <combiner>`
+// expands to `def <name> = RuleSet(...)` and `export <name>`.
+// (decl.macro, not defn.macro, because it emits an `export`.)
+decl.macro 'rule_set $name:
+              rules: $rs
+              line_combiner: $lc
+              cart_combiner: $cc':
+  '«def $name = RuleSet($rs, #'$lc, #'$cc)
+    export $name»'
+
+
+export:
+  all_from(.main)
+  rule rule_set
+  // Semantics names available to DSL programs:
+  Cart Line Customer
+  Effect Percent Amount
+  Cond CondLit CondLineField CondCustomerField CondCartField CondLiteral CondCmp CondAnd CondOr CondNot
+  Rule RuleSet
+  PricedLine PricedCart
+  check_rule_cond
+  cart_subtotal item_count
+  eval_cond apply_effect discount_of combine
+  price_cart

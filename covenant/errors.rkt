@@ -1,0 +1,74 @@
+#lang racket/base
+
+;; Raising Covenant errors that point at the program text.
+;;
+;; Copied from Tally (tally/errors.rkt) with names changed; Tally's
+;; warning-export functions (warn_record, recorded_warnings) removed.
+;; TODO: `data_error` reports file:line, which fits CSV; Covenant's
+;; payload errors should point at a path in the tree (items[1].price).
+;;
+;;   (static_error message stx)
+;;
+;; raises a Covenant error whose message starts with the source location of
+;; `stx` ("file:line:col: message"). At compile time this stops `raco
+;; make`. `stx` may be #f, in which case there is no location.
+;;
+;; Covenant errors (static and run time) are `exn:fail:covenant`, a subtype of
+;; exn:fail:user carrying the location as `prop:exn:srclocs`. Racket's
+;; default error display prints an exn:fail:user as its message only: no
+;; "context...:", "compilation context...:" or "location...:" lines (an
+;; exn:fail:syntax would print all three). DrRacket still highlights the
+;; location: its REPL and its background expansion both read
+;; `exn:srclocs`, and show them for an exn:fail:user too (decided
+;; 2026-12-07; checked in drracket/private/debug.rkt, rep.rkt and
+;; expanding-place.rkt). Covenant's own internal errors (`error`) keep their
+;; stack trace: they are bugs.
+;;
+;; At run time (when a program loads its data):
+;;
+;;   (run_error message stx)        an error at a place in the program
+;;   (data_error file line message) an error at a line of a data file
+;;   (warn where message)           prints "warning: where: message" to stderr
+;;
+
+(provide static_error location_of line_of run_error data_error warn)
+
+(define (location-string stx)
+  (and (syntax? stx)
+       (syntax-source stx)
+       (syntax-line stx)
+       (srcloc->string (srcloc (syntax-source stx) (syntax-line stx) (syntax-column stx)
+                               (syntax-position stx) (syntax-span stx)))))
+
+;; "file:line:col", or "" when unknown.
+(define (location_of stx)
+  (string->immutable-string (or (location-string stx) "")))
+
+;; The line number of `stx`, or #f.
+(define (line_of stx)
+  (and (syntax? stx) (syntax-line stx)))
+
+(struct exn:fail:covenant exn:fail:user (locs)
+  #:property prop:exn:srclocs (lambda (e) (exn:fail:covenant-locs e)))
+
+(define (covenant-error message stx)
+  (define where (location-string stx))
+  (raise (exn:fail:covenant (string->immutable-string
+                          (if where (string-append where ": " message) message))
+                         (continuation-marks #f)
+                         (if where
+                             (list (srcloc (syntax-source stx) (syntax-line stx) (syntax-column stx)
+                                           (syntax-position stx) (syntax-span stx)))
+                             '()))))
+
+(define (static_error message stx) (covenant-error message stx))
+
+(define (run_error message stx) (covenant-error message stx))
+
+(define (data_error file line message)
+  (raise (exn:fail:user (string->immutable-string (format "~a:~a: ~a" file line message))
+                        (current-continuation-marks))))
+
+(define (warn where message)
+  (eprintf "warning: ~a: ~a\n" where message))
+

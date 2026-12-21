@@ -1,0 +1,13 @@
+#!/bin/sh
+# A stand-in for z3 that gives up on any query mentioning the string
+# UNDECIDED and passes every other query to the real z3 (on PATH). Tests
+# what a check does when only some of its queries can be decided.
+
+q=$(cat)
+case "$q" in
+  *UNDECIDED*)
+    echo unknown
+    echo '(:reason-unknown "fake z3 for tests")' ;;
+  *)
+    printf '%s\n' "$q" | exec z3 "$@" ;;
+esac

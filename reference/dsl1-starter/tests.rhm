@@ -1,0 +1,62 @@
+#lang pricing/check
+
+import: "rules.rhm" as shop
+
+fun total(cart): dollars(price_cart(shop.the_rule_set, cart).total)
+
+//basic tests
+
+// a single book is $1
+check: total(Cart([Line("book", 1, 1.0)], Customer("regular", #false))) ~is "$1.00"
+
+// a gold member gets a 15% discount
+check: total(Cart([Line("book", 1, 10.0)], Customer("gold", #false))) ~is "$5.50"
+
+// a silver member gets a 10% discount
+check: total(Cart([Line("book", 1, 10.0)], Customer("silver", #false))) ~is "$6.00"
+
+// a regular customer gets 12% off 5 of the same item
+check: total(Cart([Line("book", 5, 1.0)], Customer("regular", #false))) ~is "$4.40"
+
+check: total(Cart([Line("pens", 5, 1.0)], Customer("regular", #false))) ~is "$4.40"
+
+// a gold member gets 20% off 5 books
+check: total(Cart([Line("book", 5, 1.0)], Customer("gold", #false))) ~is "$1.00"
+
+//an employee gets 25% off
+check: total(Cart([Line("book", 1, 1.0)], Customer("regular", #true))) ~is "$0.75"
+
+// a regular person gets 5 off thirty
+check: total(Cart([Line("book", 1, 100.0)], Customer("regular", #false))) ~is "$95.00"
+
+// interaction tests
+
+// silver customer 10 off with 5 items
+check: total(Cart([Line("book", 5, 1.0)], Customer("silver", #false))) ~is "$1.50"
+
+// gold customer free (was $0.00 but changed this for clamping property change) 
+check: total(Cart([Line("book", 5, 0.5)], Customer("gold", #false))) ~is "$2.00"
+
+// employee silver member (was  ~throws "more than one rule applies" but changed this for one rule applying change) 
+check: total(Cart([Line("book", 5, 5.0)], Customer("gold", #true))) ~is "$15.00"
+
+// employee discount with 5 item discount
+check: total(Cart([Line("book", 5, 5.0)], Customer("regular", #true))) ~is "$16.50"
+
+// spending over 30 as a gold member (was  ~throws "more than one rule applies" but changed this for one rule applying change) 
+check: total(Cart([Line("book", 5, 10.0)], Customer("regular", #true)))  ~is "$33.00"
+
+// employee spending over 30 (was  ~throws "more than one rule applies" but changed this for one rule applying change) 
+check: total(Cart([Line("book", 5, 10.0)], Customer("regular", #true)))  ~is "$33.00"
+
+// subtotal below 30 so it doesn't apply
+check: total(Cart([Line("book", 6, 5.0)], Customer("silver", #false)))  ~is "$24.00"
+
+// rounding
+check: total(Cart([Line("book", 5, 1.03)], Customer("silver", #false)))  ~is "$1.64"
+
+// a multiple line cart still adds to 5 items
+check: total(Cart([Line("book", 3, 100.0), Line("book", 2, 50.0)], Customer("regular", #false))) ~is "$395.00"
+
+// multi line cart with 
+check: total(Cart([Line("book", 5, 100.0), Line("pencils", 5, 50.0)], Customer("gold", #false))) ~is "$617.00"

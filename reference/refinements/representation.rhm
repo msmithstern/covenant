@@ -1,0 +1,85 @@
+#lang shplait/liquid
+
+// The matrix of matrix.rhm, thought of two ways: as cells (i, j), and
+// as the slots 0 .. r*c - 1 of the array that represents it.  `index`
+// maps a cell to its slot; `row_of` and `col_of` map a slot back to its
+// cell.  Three theorems check that the two views agree: distinct cells
+// get distinct slots, and the maps undo each other.
+//
+// This file does not verify as it stands, and one theorem is left for
+// you to state.
+//
+// A theorem is a function that computes a boolean and whose return
+// type promises the boolean is #true.  The checker proves the promise;
+// running the function is beside the point.
+
+type Matrix
+| matrix(rows :: {r :: Int | r >= 0},
+         cols :: {c :: Int | c >= 0},
+         cells :: Arrayof(Int))
+
+measure fun rows(m :: Matrix) :: Int:
+  match m
+  | matrix(r, c, cells): r
+
+measure fun cols(m :: Matrix) :: Int:
+  match m
+  | matrix(r, c, cells): c
+
+// 2-D to 1-D.  The claim says what the slot is, not only its range.
+fun index(m :: Matrix,
+          {i :: Int | i >= 0 && i < rows(m)},
+          {j :: Int | j >= 0 && j < cols(m)})
+    :: {k :: Int | k == i * cols(m) + j
+                   && k >= 0 && k < rows(m) * cols(m)}:
+  match m
+  | matrix(r, c, cells): i * c + j
+
+// 1-D to 2-D.
+fun row_of(m :: Matrix,
+           {k :: Int | k >= 0 && k < rows(m) * cols(m)})
+    :: {i :: Int | i == k / cols(m)
+                   && i >= 0 && i < rows(m)}:
+  k / cols(m)
+
+fun col_of(m :: Matrix,
+           {k :: Int | k >= 0 && k < rows(m) * cols(m)})
+    :: {j :: Int | j == k mod cols(m)
+                   && j >= 0 && j < cols(m)}:
+  k mod cols(m)
+
+// Theorem 1.  2-D to 1-D is injective: two different cells get two
+// different slots.
+fun different_cells_different_slots(m :: Matrix,
+                                    {i1 :: Int | i1 >= 0 && i1 < rows(m)},
+                                    {j1 :: Int | j1 >= 0 && j1 < cols(m)},
+                                    {i2 :: Int | i2 >= 0 && i2 < rows(m)},
+                                    {j2 :: Int | j2 >= 0 && j2 < cols(m)
+                                                 && !(i1 == i2 && j1 == j2)})
+    :: {result :: Boolean | result == #true}:
+  index(m, i1, j1) != index(m, i2, j2)
+
+// Theorem 2.  2-D to 1-D and back is the identity: a cell's slot names
+// that cell.  State it as the return type, and prove it.
+fun cell_to_slot_to_cell(m :: Matrix,
+                         {i :: Int | i >= 0 && i < rows(m)},
+                         {j :: Int | j >= 0 && j < cols(m)})
+    :: {result :: Boolean | result == #true}:
+  // index cell to slot
+  // rowof/colof slot to cell
+  def k = index(m, i, j) // 2D to 1D (cell to slot) 
+  def row = row_of(m, k) // and back (slot to cell)
+  def col = col_of(m, k) // and back cont 
+  i == row && j == col // compare cells
+                        
+
+// Theorem 3.  1-D to 2-D and back is the identity: a slot's cell lives
+// at that slot.  With theorem 2, every slot is some cell's slot.
+fun slot_to_cell_to_slot(m :: Matrix,
+                         {k :: Int | k >= 0 && k < rows(m) * cols(m)})
+    :: {result :: Boolean | result == #true}:
+  def i = row_of(m, k)
+  def j = col_of(m, k)
+  index(m, i, j) == k
+
+  

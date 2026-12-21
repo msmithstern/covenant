@@ -1,0 +1,38 @@
+#lang pricing
+
+// A farm stand's discount policy, broken on purpose (see small_order).
+//
+// On a line, both offers can apply, and their discounts add up.
+// On the order as a whole, at most one offer applies.
+
+// Apples are 10% off.
+rule apples_10:
+  scope: line
+  when: CondCmp("==", CondLineField("product"), CondLiteral("apples"))
+  effect: Percent(10)
+
+// A dozen or more of anything priced at $1 or more: $2 off the line.
+rule dozen_2_off:
+  scope: line
+  when: CondAnd(CondCmp(">=", CondLineField("qty"), CondLiteral(12)),
+                CondCmp(">=", CondLineField("unit_price"), CondLiteral(1)))
+  effect: Amount(2)
+
+// An order of $50 or more: 10% off.
+rule big_order:
+  scope: cart
+  when: CondCmp(">=", CondCartField("subtotal"), CondLiteral(50))
+  effect: Percent(10)
+
+// An order of $20 or more: $2 off.
+// BROKEN: the "less than $50" condition is missing, so an order of $50
+// or more gets both this offer and big_order.
+rule small_order:
+  scope: cart
+  when: CondCmp(">=", CondCartField("subtotal"), CondLiteral(20))
+  effect: Amount(2)
+
+rule_set the_rule_set:
+  rules: [apples_10, dozen_2_off, big_order, small_order]
+  line_combiner: all_apply_against_base
+  cart_combiner: only_one_applicable

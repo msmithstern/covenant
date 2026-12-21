@@ -1,0 +1,7 @@
+#!/bin/sh
+# A stand-in for z3 that gives up on every query, for testing what Covenant
+# does when Z3 cannot decide a query. Reads the query
+# from stdin and ignores it.
+cat > /dev/null
+echo unknown
+echo '(:reason-unknown "fake z3 for tests")'

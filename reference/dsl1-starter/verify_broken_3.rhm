@@ -1,0 +1,13 @@
+#lang pricing/check
+
+// In broken_3.rhm, a cart's subtotal can dip below 0 with a discount.
+// The verifier should report that one conflict.
+
+import: "broken_3.rhm" as shop
+
+def clamp = check_clamp_activation(shop.the_rule_set)
+for (r in clamp): println(describe(r))
+check: clamp.length() ~is 1
+check: clamp[0] is_a ClampActivation ~is #true
+
+

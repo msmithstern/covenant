@@ -1,0 +1,760 @@
+#lang rhombus
+
+// Verifier for the pricing DSL. Three analyses, each over all carts:
+//
+//   verify_mutual_exclusion   Under only_one_applicable, can two rules
+//                             both match? (An error if neither scope
+//                             uses only_one_applicable.)
+//   check_reachability        Is there a rule that its scope's combiner
+//                             never applies?
+//   check_clamp_activation    Can a rule's effect take a price below $0?
+//
+// Results:
+//
+//   Conflict, ClampActivation   Carry a Witness, which is a Cart. Before
+//                               returning one, the verifier runs the
+//                               interpreter (semantics.rhm) on the cart
+//                               and checks that the problem occurs.
+//
+//   Pass, Unreachable           Proofs, valid for carts of every length.
+//                               They depend on the model in encode.rhm
+//                               agreeing with the interpreter, and on Z3.
+//
+//   Undetermined                No claim. It has two subclasses.
+//
+//     SolverGaveUp   Z3 timed out on a query, or answered "unknown" on
+//                    every attempt. Possible at either scope. A larger
+//                    `~timeout` may help with a timeout.
+//
+//     BoundReached   Cart scope only. The abstract view, in which the
+//                    subtotal is unconstrained, allows the problem, and
+//                    no cart of up to `max_lines` lines has it. A longer
+//                    cart may. A larger `~max_lines` may help.
+//
+// A cart-scope Undetermined can carry a Candidate: a customer, a
+// subtotal, and an item count at which the cart rules show the problem.
+// It comes from the abstract view, so no cart is known to produce that
+// state. The verifier checks it against the interpreter's cart stage
+// before returning it. BoundReached always has one. SolverGaveUp has one
+// when Z3 answered the abstract view and gave up later.
+//
+// An analysis returns undetermined results in the same list as its
+// findings, so a rule set passes exactly when the result is [Pass()].
+// With `~undetermined: #'error`, an undetermined result raises an error.
+//
+// See encode.rhm for the model and z3.rkt for the solver interface.
+
+import:
+  "semantics.rhm" open
+  "encode.rhm" open
+  "z3.rkt" open
+  lib("racket/base.rkt") as rkt
+
+export:
+  VerifyResult Pass Conflict Unreachable ClampActivation
+  Undetermined SolverGaveUp BoundReached
+  Witness Candidate
+  verify_mutual_exclusion
+  check_reachability
+  check_clamp_activation
+  describe
+
+
+// ----- Result types -----
+
+// A cart on which a problem occurs. For a line-scope finding, `line` is
+// the line it occurs on; for a cart-scope finding, it is #false.
+class Witness(cart :: Cart, line :: maybe(Line))
+
+// A state of the cart stage in which the cart rules show a problem: the
+// customer, the subtotal after the line rules, and the item count. It is
+// not a cart, and no cart is known to produce it.
+class Candidate(customer :: Customer, subtotal, item_count :: NonnegInt)
+
+class VerifyResult():
+  nonfinal
+class Pass():
+  extends VerifyResult
+class Conflict(rule_a, rule_b, scope :: Symbol, witness :: Witness):
+  extends VerifyResult
+class Unreachable(rule_name, scope :: Symbol, reason :: String):
+  extends VerifyResult
+class ClampActivation(rule_name, scope :: Symbol, witness :: Witness):
+  extends VerifyResult
+// A question the analysis could not decide. `rules` names the rule or
+// rules in question. Every instance is one of the two subclasses below.
+class Undetermined(analysis :: Symbol, rules :: List, scope :: Symbol):
+  extends VerifyResult
+  nonfinal
+// Z3 timed out or answered "unknown" (or returned a model with a price
+// that is not rational). `reason` says which, and at what point in the
+// search. `candidate` is present for a cart-scope question on which the
+// abstract view answered "sat" before Z3 gave up.
+class SolverGaveUp(reason :: String, candidate :: maybe(Candidate)):
+  extends Undetermined
+// Cart scope only. The abstract view allows the problem, and no cart of
+// up to `max_lines` lines has it. `candidate` is a state from the
+// abstract view.
+class BoundReached(max_lines :: PosInt, candidate :: Candidate):
+  extends Undetermined
+
+
+// ----- Options -----
+
+// `timeout`: seconds Z3 may spend on any one query.
+// `max_lines`: the longest cart a cart-scope search will try.
+// `tidy`: whether to look for a more readable witness once one is found.
+class Options(timeout :: PosInt, max_lines :: PosInt, undetermined :: Symbol, tidy :: Boolean)
+
+fun options(who :: Symbol, timeout, max_lines, undetermined) :: Options:
+  unless (timeout is_a PosInt) && (max_lines is_a PosInt)
+  | error(~who: who, "~timeout and ~max_lines must be positive integers")
+  unless undetermined == #'error || undetermined == #'report
+  | error(~who: who, "~undetermined must be #'error or #'report, not " +& repr(undetermined))
+  Options(timeout, max_lines, undetermined, #true)
+
+
+// ----- Asking Z3 -----
+
+// Z3's answers (Sat, Unsat), and the ways a search can end without a
+// witness: Unsat (no cart of any length), GaveUp (Z3 did not answer), and
+// NoneWithin (cart scope only: no cart of up to `max_lines` lines).
+// GaveUp and NoneWithin carry the Candidate, if there is one.
+class Sat(values :: Map)
+class Unsat()
+class GaveUp(reason :: String, candidate :: maybe(Candidate))
+class NoneWithin(max_lines :: PosInt, candidate :: Candidate)
+
+fun join(parts :: List, sep :: String) :: String:
+  for values(acc = ""):
+    each i: 0..parts.length()
+    if i == 0 | parts[i] | acc +& sep +& parts[i]
+
+fun assertions(fs :: List) :: String:
+  for values(acc = ""):
+    each f: fs
+    acc +& "(assert " +& f +& ")\n"
+
+// Z3's procedure for nonlinear arithmetic is incomplete. On some
+// satisfiable queries it answers "unknown" immediately, depending on its
+// random seed. (Observed on 2026-11-15 with Z3 4.16.0: "unknown" under
+// the default seed, and "sat" in 0.05 s under another.) So `ask` retries
+// an "unknown" under each of these seeds. It does not retry a timeout.
+def other_seeds = [1, 2, 3]
+def out_of_time = "Z3 ran out of time"
+
+fun ask(smt :: String, vars :: List, seconds :: PosInt):
+  fun put(options :: String) :: String:
+    pricing_z3_run(options +& smt, join(vars, " "), seconds)
+  let answer :: String:
+    for values(a :: String = put("")):
+      each seed: other_seeds
+      if a.starts_with("unknown ")
+      | put("(set-option :smt.random_seed " +& seed +& ")\n")
+      | a
+  cond
+  | answer == "unsat": Unsat()
+  | answer == "timeout":
+      GaveUp(out_of_time +& " (" +& seconds +& " s) on a query", #false)
+  | answer.starts_with("unknown "):
+      GaveUp("Z3 could not decide a query, in " +& (other_seeds.length() + 1)
+               +& " attempts (" +& answer.substring(8..) +& ")",
+             #false)
+  | answer == "sat": Sat({})
+  | answer.starts_with("sat\n"):
+      let lines = answer.split("\n")
+      Sat(for Map:
+            each i: 1..lines.length()
+            let parts = lines[i].split(" ")
+            values(parts[0], parts[1]))
+  | ~else:
+      error(~who: #'verifier,
+            "internal error: Z3 did not accept a query the verifier wrote. "
+              +& "This is a fault in the verifier, not in your rules; "
+              +& "please report it with the rule set. Z3 said: " +& answer)
+
+// A number from a model, or #false if Z3 did not print it as a rational.
+fun number(vals :: Map, name :: String):
+  let s = vals[name]
+  if s == "?" | #false | rkt.#{string->number}(s)
+
+fun truth(vals :: Map, name :: String) :: Boolean:
+  vals[name] == "true"
+
+
+// ----- From a model to a cart -----
+
+fun is_cents(r) :: Boolean:
+  (r * 100) is_a Int
+
+// Lines with the given total item count and total list-price cost.
+fun remainder_lines(product :: String, count :: Int, cost) :: List:
+  cond
+  | count == 0: []
+  | is_cents(cost / count): [Line(product, count, cost / count)]
+  | count == 1: [Line(product, 1, cost)]
+  | ~else: [Line(product, 1, cost), Line(product, count - 1, 0)]
+
+// A model that does not describe a valid cart (e.g., one with a negative
+// price) indicates a bug in the encoding.
+fun as_cart(build):
+  try:
+    build()
+    ~catch e :: Exn.Fail:
+      error(~who: #'verifier,
+            "internal error: Z3's answer does not describe a cart (" +& e.message +& "). "
+              +& "This is a fault in the verifier, not in your rules; "
+              +& "please report it with the rule set.")
+
+fun customer_of(vals :: Map, u :: Universe) :: Customer:
+  Customer(name_of_index(u.tiers, number(vals, "tier"), "other"), truth(vals, "emp"))
+
+// Returns #false if the model has a price that is not rational.
+fun line_witness(vals :: Map, u :: Universe):
+  let p = number(vals, "p")
+  let rest = number(vals, "R")
+  cond
+  | !(p && rest): #false
+  | ~else:
+      as_cart(fun ():
+                let spare = name_of_index(u.products, u.products.length(), "other")
+                let focal = Line(name_of_index(u.products, number(vals, "prod"), "other"),
+                                 number(vals, "q"), p)
+                Witness(Cart([focal] ++ remainder_lines(spare, number(vals, "M"), rest),
+                             customer_of(vals, u)),
+                        focal))
+
+fun cart_witness(vals :: Map, u :: Universe, k :: Int):
+  let present = for List:
+                  each i: 0..k
+                  keep_when truth(vals, "act" +& i)
+                  i
+  let prices = present.map(fun (i): number(vals, "p" +& i))
+  cond
+  | prices.contains(#false): #false
+  | ~else:
+      as_cart(fun ():
+                Witness(Cart(for List:
+                               each i: present
+                               Line(name_of_index(u.products, number(vals, "prod" +& i), "other"),
+                                    number(vals, "q" +& i), number(vals, "p" +& i)),
+                             customer_of(vals, u)),
+                        #false))
+
+// The state in a model of an abstract cart view.
+fun candidate_of(vals :: Map, u :: Universe) :: Candidate:
+  as_cart(fun ():
+            Candidate(customer_of(vals, u), number(vals, "Sc") / 100, number(vals, "N")))
+
+
+// ----- Searching for a witness -----
+
+// A question is a function from a view's StageNames to a list of
+// formulas, all of which must hold. So the same question can be asked of
+// any view.
+
+// Given a witness, `best_witness` makes two short attempts to find a
+// more readable one (prices in whole cents, small quantities, few
+// lines): first minimizing the cart's size, then not. If both fail, it
+// returns the first witness.
+def tidy_seconds = 5
+
+// `tidy_query` returns the tidy view's SMT text with the question
+// asserted. `size` is that view's size term.
+fun best_witness(first :: Map, tidy_query, size :: String, vars :: List,
+                 o :: Options, decode):
+  fun attempt(extra :: String):
+    let r = try:
+              ask(tidy_query() +& extra, vars, math.min(o.timeout, tidy_seconds))
+              ~catch _ :: Exn.Fail: #false
+    (r is_a Sat) && decode((r :~ Sat).values)
+  (o.tidy && (attempt("(minimize " +& size +& ")\n") || attempt("")))
+    || decode(first)
+    || GaveUp("Z3 found a cart, but with a price that is not a rational number", #false)
+
+// Line scope. Returns a Witness, Unsat() (no cart of any length), or
+// GaveUp.
+fun search_line(rs :: RuleSet, u :: Universe, question, o :: Options):
+  let v = line_view(rs, u)
+  let fs = question(v.stage)
+  match ask(v.smt +& assertions(fs), v.vars, o.timeout)
+  | Sat(vals):
+      let tv = line_view(rs, u, ~tidy: #true)
+      best_witness(vals, fun (): tv.smt +& assertions(fs), tv.size, v.vars, o,
+                   fun (m): line_witness(m, u))
+  | other: other
+
+fun ladder(max_lines :: PosInt) :: List:
+  [1, 2, 3, 5, 10, 25].filter(~keep: fun (k): k < max_lines) ++ [max_lines]
+
+// The state reported as the Candidate should be small. If the extra
+// queries below fail, the state Z3 gave first is used.
+
+// Runs one more short query. Returns the model's values on "sat", and
+// #false otherwise.
+fun state_with(query :: String, extra :: String, v :: CartView, o :: Options):
+  let r = try:
+            ask(query +& extra, v.vars, math.min(o.timeout, tidy_seconds))
+            ~catch _ :: Exn.Fail: #false
+  (r is_a Sat) && (r :~ Sat).values
+
+// The plain abstract view is linear, so `minimize` gives its smallest
+// state.
+fun small_state(first :: Map, query :: String, v :: CartView, o :: Options) :: Map:
+  state_with(query, "(minimize " +& v.size +& ")\n", v, o) || first
+
+// The stronger abstract view is nonlinear, and Z3's `minimize` does not
+// reliably give its smallest state. So this fixes the customer and
+// subtotal of `plain` (the plain view's smallest state) and tries its
+// item count plus 0 through 3; then any item count; then `minimize`;
+// then `first`.
+fun small_strong_state(first :: Map, query :: String, v :: CartView, plain :: Map,
+                       o :: Options) :: Map:
+  fun pin(name :: String, value) :: String:
+    "(assert (= " +& name +& " " +& value +& "))\n"
+  let same = pin("tier", plain["tier"]) +& pin("emp", plain["emp"]) +& pin("Sc", plain["Sc"])
+  let n :: Int = number(plain, "N")
+  let near = for values(found = #false):
+               each d: 0..4
+               found || state_with(query, same +& pin("N", n + d), v, o)
+  near
+    || state_with(query, same, v, o)
+    || state_with(query, "(minimize " +& v.size +& ")\n", v, o)
+    || first
+
+// Cart scope. Returns a Witness, Unsat() (no cart of any length),
+// GaveUp, or NoneWithin.
+fun search_cart(rs :: RuleSet, u :: Universe, question, o :: Options):
+  let abstract = cart_view_abstract(rs, u)
+  let query = abstract.smt +& assertions(question(abstract.stage))
+  match ask(query, abstract.vars, o.timeout)
+  | Sat(vals):
+      search_exact(rs, u, question, o, fun (): small_state(vals, query, abstract, o))
+  | other: other
+
+// `state` returns the values of a state of the plain abstract view. It
+// is called only when the search ends with neither a witness nor a proof.
+fun search_exact(rs :: RuleSet, u :: Universe, question, o :: Options, state):
+  // One level: carts of more than `above` and at most `k` lines.
+  fun level(k :: Int, bounds :: List):
+    let v = cart_view_exact(rs, u, k)
+    let fs = question(v.stage) ++ bounds
+    match ask(v.smt +& assertions(fs), v.vars, o.timeout)
+    | Sat(vals):
+        let tv = cart_view_exact(rs, u, k, ~tidy: #true)
+        best_witness(vals, fun (): tv.smt +& assertions(fs), tv.size, v.vars, o,
+                     fun (m): cart_witness(m, u, k))
+    | other: other
+  fun climb(ks :: List, above :: Int, state):
+    cond
+    | ks.length() == 0: NoneWithin(o.max_lines, candidate_of(state(), u))
+    | ~else:
+        let k = ks[0]
+        match level(k, ["act" +& (above)])
+        | Unsat(): climb(ks.sublist(1..), k, state)
+        | GaveUp(why, _):
+            GaveUp(why +& ", while searching carts of up to " +& k +& " lines",
+                   candidate_of(state(), u))
+        | found: found
+  // The plain abstract view answered "sat", and no cart of at most one
+  // line is a witness. Before searching longer carts, ask the stronger
+  // abstract view, which may prove that no cart is one. If it also
+  // answers "sat", its state replaces the plain view's as the Candidate.
+  fun longer_carts():
+    let strong = cart_view_abstract(rs, u, ~with_line: #true)
+    let query = strong.smt +& assertions(question(strong.stage))
+    let ks = ladder(o.max_lines).filter(~keep: fun (k): k > 1)
+    match ask(query, strong.vars, o.timeout)
+    | Unsat(): Unsat()
+    | Sat(vals): climb(ks, 1, fun (): small_strong_state(vals, query, strong, state(), o))
+    | GaveUp(_, _): climb(ks, 1, state)
+  // Try a one-line cart, then the empty cart, then longer carts.
+  match level(1, ["act0"])
+  | Unsat():
+      match level(1, ["(not act0)"])
+      | Unsat(): longer_carts()
+      | GaveUp(why, _):
+          GaveUp(why +& ", while searching the empty cart", candidate_of(state(), u))
+      | found: found
+  | GaveUp(why, _):
+      GaveUp(why +& ", while searching carts of one line", candidate_of(state(), u))
+  | found: found
+
+fun search(scp :: Symbol, rs :: RuleSet, u :: Universe, question, o :: Options):
+  if scp == #'line
+  | search_line(rs, u, question, o)
+  | search_cart(rs, u, question, o)
+
+// Does a view prove that the question has no answer, for carts of every
+// length? #false means "not proved", not "possible". At cart scope, both
+// abstract views are tried.
+fun impossible(scp :: Symbol, rs :: RuleSet, u :: Universe, question, o :: Options) :: Boolean:
+  fun proved(smt :: String, st :: StageNames) :: Boolean:
+    ask(smt +& assertions(question(st)), [], o.timeout) is_a Unsat
+  fun proved_abstract(with_line :: Boolean) :: Boolean:
+    let v = cart_view_abstract(rs, u, ~with_line: with_line)
+    proved(v.smt, v.stage)
+  fun proved_line() :: Boolean:
+    let v = line_view(rs, u)
+    proved(v.smt, v.stage)
+  if scp == #'line
+  | proved_line()
+  | proved_abstract(#false) || proved_abstract(#true)
+
+
+// ----- Replaying a witness through the interpreter -----
+
+fun has_rule(rules :: List, r :: Rule) :: Boolean:
+  for values(found = #false):
+    each x: rules
+    found || x.name == r.name
+
+// The rules of a scope that match on the witness, and the Stage of that
+// scope, both from the interpreter.
+fun witness_matching(rs :: RuleSet, scp :: Symbol, w :: Witness) :: List:
+  if scp == #'line
+  | matching_rules(rs, #'line, w.line, w.cart)
+  | matching_rules(rs, #'cart, #false, running_cart(rs, w.cart))
+
+fun witness_stage(rs :: RuleSet, scp :: Symbol, w :: Witness) :: Stage:
+  if scp == #'line
+  | line_stage(rs, w.cart, w.line)
+  | cart_stage(rs, w.cart)
+
+// What the interpreter computes at the stage a question is about, as two
+// thunks: the matching rules, and the Stage. They are separate because,
+// under only_one_applicable, computing the Stage raises an error when
+// two rules match.
+class Seen(matching, stage)
+
+fun seen_on_witness(rs :: RuleSet, scp :: Symbol, w :: Witness) :: Seen:
+  Seen(fun (): witness_matching(rs, scp, w),
+       fun (): witness_stage(rs, scp, w))
+
+// Lines that give the interpreter's cart stage the Candidate's subtotal
+// and item count.
+fun candidate_lines(c :: Candidate) :: List:
+  if c.item_count == 0
+  | []
+  | [Line("other", c.item_count, c.subtotal / c.item_count)]
+
+fun seen_on_candidate(rs :: RuleSet, c :: Candidate) :: Seen:
+  let synth = Cart(candidate_lines(c), c.customer)
+  Seen(fun (): matching_rules(rs, #'cart, #false, synth),
+       fun (): cart_stage_of(rs, synth))
+
+// `observed` runs the interpreter and returns whether the problem
+// occurs; an exception counts as not occurring. `kind` and `shown`
+// describe what Z3 produced, for the error message.
+fun replay(kind :: String, shown :: String, what :: String, observed):
+  let outcome = try:
+                  if observed() | "" | "the interpreter does not show it there"
+                  ~catch e :: Exn.Fail: "the interpreter raised there: " +& e.message
+  unless outcome == ""
+  | error(~who: #'verifier,
+          "internal error: the verifier's model of the language and the interpreter disagree.\n"
+            +& "Z3 produced " +& kind +& " that should show " +& what +& ", and " +& outcome +& ".\n"
+            +& "No answer from this run can be trusted. This is a fault in the verifier, not in\n"
+            +& "your rules; please report it with the rule set.\n" +& shown)
+
+// `shows` takes a Seen and returns whether the problem occurs. A Witness
+// is checked by pricing its cart. A Candidate is checked by running the
+// interpreter's cart stage on its state.
+fun checked_witness(rs :: RuleSet, scp :: Symbol, w :: Witness, what :: String, shows) :: Witness:
+  replay("a cart", show_witness(w), what, fun (): shows(seen_on_witness(rs, scp, w)))
+  w
+
+fun checked_candidate(rs :: RuleSet, c :: maybe(Candidate), what :: String, shows) :: maybe(Candidate):
+  when c
+  | replay("a state of the cart stage", show_candidate(c), what,
+           fun (): shows(seen_on_candidate(rs, c)))
+  c
+
+
+// ----- The three questions -----
+
+fun combiner_of(rs :: RuleSet, scp :: Symbol) :: Symbol:
+  if scp == #'line | rs.line_combiner | rs.cart_combiner
+
+def scopes = [#'line, #'cart]
+
+fun mutual_exclusion_results(rs :: RuleSet, o :: Options) :: List:
+  let u = universe_of(rs)
+  for values(acc :~ List = []):
+    each scp: scopes
+    skip_when combiner_of(rs, scp) != #'only_one_applicable
+    let rules :~ List = rules_of(rs, scp)
+    let n = rules.length()
+    for values(acc :~ List = acc):
+      each i: 0..n
+      each j: (i + 1)..n
+      let a = rules[i]
+      let b = rules[j]
+      let what = "rules " +& a.name +& " and " +& b.name +& " both applying"
+      fun shows(s :: Seen) :: Boolean:
+        let ms = (s.matching)()
+        has_rule(ms, a) && has_rule(ms, b)
+      match search(scp, rs, u, fun (st :: StageNames): [st.matches[i], st.matches[j]], o)
+      | w :: Witness:
+          acc.add(Conflict(a.name, b.name, scp, checked_witness(rs, scp, w, what, shows)))
+      | Unsat(): acc
+      | GaveUp(why, c):
+          acc.add(SolverGaveUp(#'mutual_exclusion, [a.name, b.name], scp, why,
+                               checked_candidate(rs, c, what, shows)))
+      | NoneWithin(k, c):
+          acc.add(BoundReached(#'mutual_exclusion, [a.name, b.name], scp, k,
+                               checked_candidate(rs, c, what, shows)))
+
+// Why a rule whose condition can hold is never applied, for each
+// combiner under which that can happen.
+fun crowded_out(combiner :: Symbol) :: String:
+  match combiner
+  | #'first_applicable:
+      "every cart that satisfies its condition is matched by an earlier rule first"
+  | #'only_one_applicable:
+      "every cart that satisfies its condition also satisfies another rule's, "
+        +& "which is an error under only_one_applicable"
+  | ~else:
+      "on every cart that satisfies its condition, another rule gives at least "
+        +& "as big a discount and is used instead"
+
+// For every rule of every scope: is there a cart on which the scope's
+// combiner applies the rule's effect? Under first_applicable, the rule
+// matches and no earlier rule does. Under only_one_applicable, it alone
+// matches. Under highest_wins, it matches and is the first rule with the
+// largest discount. Under all_apply_against_base, it matches.
+fun reachability_results(rs :: RuleSet, opts :: Options) :: List:
+  // the witness is not reported, so do not tidy it
+  let o = Options(opts.timeout, opts.max_lines, opts.undetermined, #false)
+  let u = universe_of(rs)
+  for values(acc :~ List = []):
+    each scp: scopes
+    let combiner = combiner_of(rs, scp)
+    let rules :~ List = rules_of(rs, scp)
+    for values(acc :~ List = acc):
+      each i: 0..rules.length()
+      let r = rules[i]
+      let what = "rule " +& r.name +& " being applied"
+      fun shows(seen :: Seen) :: Boolean:
+        let s :: Stage = (seen.stage)()
+        has_rule(s.applied, r)
+      match search(scp, rs, u, fun (st :: StageNames): [st.applied[i]], o)
+      | w :: Witness:
+          checked_witness(rs, scp, w, what, shows)
+          acc
+      | Unsat():
+          // Report why the rule is never applied. If no other rule can
+          // prevent it (`unopposed`), its condition can never hold.
+          // Otherwise other rules crowd it out, unless its condition is
+          // also proved never to hold.
+          let unopposed = rules.length() == 1
+                            || combiner == #'all_apply_against_base
+                            || (combiner == #'first_applicable && i == 0)
+          let never = unopposed || impossible(scp, rs, u, fun (st :: StageNames): [st.matches[i]], o)
+          acc.add(Unreachable(r.name, scp,
+                              if never
+                              | "its condition can never hold"
+                              | crowded_out(combiner)))
+      | GaveUp(why, c):
+          acc.add(SolverGaveUp(#'reachability, [r.name], scp, why,
+                               checked_candidate(rs, c, what, shows)))
+      | NoneWithin(k, c):
+          acc.add(BoundReached(#'reachability, [r.name], scp, k,
+                               checked_candidate(rs, c, what, shows)))
+
+// A percentage is at most 100, so alone it cannot take a price below
+// $0; neither can an amount of 0. Under every combiner except
+// all_apply_against_base, only one effect is applied, so such a rule
+// cannot activate the clamp, and the analysis skips it.
+fun cannot_clamp_alone(e) :: Boolean:
+  match e
+  | Percent(_): #true
+  | Amount(m): m == 0
+
+fun clamp_results(rs :: RuleSet, o :: Options) :: List:
+  let u = universe_of(rs)
+  for values(acc :~ List = []):
+    each scp: scopes
+    let combiner = combiner_of(rs, scp)
+    let stacking = combiner == #'all_apply_against_base
+    let rules :~ List = rules_of(rs, scp)
+    for values(acc :~ List = acc):
+      each j: 0..rules.length()
+      let r = rules[j]
+      skip_when !stacking && cannot_clamp_alone(r.effect)
+      // The rule's effect is applied and the resulting price is below
+      // $0. Under all_apply_against_base, the rule must also take off a
+      // positive amount.
+      fun clamps(st :: StageNames) :: List:
+        [st.applied[j], "(< " +& st.after +& " 0.0)"]
+          ++ (if stacking | ["(> " +& st.discounts[j] +& " 0.0)"] | [])
+          ++ (if combiner == #'only_one_applicable | [st.one_at_most] | [])
+      let what = "rule " +& r.name +& " taking a price below $0"
+      fun shows(seen :: Seen) :: Boolean:
+        let s :: Stage = (seen.stage)()
+        has_rule(s.applied, r) && s.unclamped < 0
+          && (!stacking || discount_of(r.effect, s.base) > 0)
+      match search(scp, rs, u, clamps, o)
+      | w :: Witness:
+          acc.add(ClampActivation(r.name, scp, checked_witness(rs, scp, w, what, shows)))
+      | Unsat(): acc
+      | GaveUp(why, c):
+          acc.add(SolverGaveUp(#'clamp_activation, [r.name], scp, why,
+                               checked_candidate(rs, c, what, shows)))
+      | NoneWithin(k, c):
+          acc.add(BoundReached(#'clamp_activation, [r.name], scp, k,
+                               checked_candidate(rs, c, what, shows)))
+
+
+// ----- Reporting -----
+
+fun dollars(r) :: String:
+  cond
+  | is_cents(r):
+      let cents = r * 100
+      let c = cents mod 100
+      "$" +& (cents div 100) +& "." +& (if c < 10 | "0" | "") +& c
+  | ~else: "$" +& r
+
+fun show_line(l :: Line, marked) :: String:
+  "    " +& l.qty +& " x " +& l.product +& " at " +& dollars(l.unit_price)
+    +& (if marked | "    <-- this line" | "")
+
+fun show_witness(w :: Witness) :: String:
+  let head = "  a cart for " +& customer_text(w.cart.customer) +& ", holding"
+  cond
+  | w.cart.lines.length() == 0: head +& " nothing"
+  | ~else:
+      for values(acc = head +& ":"):
+        each l: w.cart.lines
+        acc +& "\n" +& show_line(l, w.line && l === w.line)
+
+fun customer_text(c :: Customer) :: String:
+  "a customer of tier \"" +& c.tier +& "\" who is "
+    +& (if c.is_employee | "" | "not ") +& "an employee"
+
+fun show_candidate(c :: Candidate) :: String:
+  "  " +& customer_text(c.customer) +& ", whose cart "
+    +& (cond
+        | c.item_count == 0: "is empty"
+        | ~else:
+            "holds " +& (if c.item_count == 1 | "1 item" | c.item_count +& " items")
+              +& " and comes to " +& dollars(c.subtotal) +& " after the line rules")
+
+fun scope_noun(scp :: Symbol) :: String:
+  if scp == #'line | "a line" | "the cart"
+
+fun question_of(u :: Undetermined) :: String:
+  let names = join(u.rules.map(to_string), " and ")
+  match u.analysis
+  | #'mutual_exclusion: "whether rules " +& names +& " can both apply to " +& scope_noun(u.scope)
+  | #'reachability: "whether any cart reaches rule " +& names +& " (" +& u.scope +& " scope)"
+  | ~else: "whether rule " +& names +& " can take the price of " +& scope_noun(u.scope) +& " below $0"
+
+// What the cart rules would do in a Candidate's state.
+fun would_of(u :: Undetermined) :: String:
+  let names = join(u.rules.map(to_string), " and ")
+  match u.analysis
+  | #'mutual_exclusion: "rules " +& names +& " would both apply to the cart"
+  | #'reachability: "rule " +& names +& " would be applied"
+  | ~else: "rule " +& names +& " would take the price of the cart below $0"
+
+// The text for the Candidate of an undetermined result.
+fun unconfirmed(u :: Undetermined, c :: maybe(Candidate)) :: String:
+  if c
+  | "\n  not confirmed: " +& would_of(u) +& " for\n  " +& show_candidate(c)
+      +& "\n  but no cart is known to reach that state, and it may be that none can."
+  | ""
+
+fun lines_text(n :: Int) :: String:
+  if n == 1 | "1 line" | n +& " lines"
+
+// The number of undetermined results of each kind, for the error message.
+fun kinds_of(open :: List) :: String:
+  let solver = open.filter(~keep: fun (r): r is_a SolverGaveUp).length()
+  let bound = open.filter(~keep: fun (r): r is_a BoundReached).length()
+  join((if solver > 0 | [solver +& " where Z3 gave up"] | [])
+         ++ (if bound > 0
+             | [bound +& " where the search for a cart stopped at ~max_lines"]
+             | []),
+       ", ")
+
+// A result as text.
+fun describe(r :: VerifyResult) :: String:
+  match r
+  | Pass(): "pass: the property holds (checked over carts of every length)"
+  | Conflict(a, b, scp, w):
+      // at line scope the witness marks the line; at cart scope the
+      // witness is the cart
+      "conflict: rules " +& a +& " and " +& b +& " both apply to"
+        +& (if scp == #'line | " a line of" | "") +& "\n" +& show_witness(w)
+  | Unreachable(name, scp, reason):
+      "unreachable: rule " +& name +& " (" +& scp +& " scope) never applies: " +& reason
+  | ClampActivation(name, scp, w):
+      "clamp: rule " +& name +& " takes the price of " +& scope_noun(scp)
+        +& " below $0, so the $0 floor decides it, in\n" +& show_witness(w)
+  | u :: SolverGaveUp:
+      // suggest ~timeout only for a timeout
+      "undetermined: " +& question_of(u) +& ": " +& u.reason +& "."
+        +& (if u.reason.starts_with(out_of_time) | " A larger ~timeout may settle it." | "")
+        +& unconfirmed(u, u.candidate)
+  | u :: BoundReached:
+      "undetermined: " +& question_of(u) +& ": no cart of up to " +& lines_text(u.max_lines)
+        +& " does; a longer cart is not ruled out. A larger ~max_lines may settle it."
+        +& unconfirmed(u, u.candidate)
+
+// An empty list of results becomes [Pass()]. Undetermined results stay
+// in the list, or raise an error under `~undetermined: #'error`.
+fun finish(who :: Symbol, results :: List, o :: Options) :: List:
+  let open = results.filter(~keep: fun (r): r is_a Undetermined)
+  when open.length() > 0 && o.undetermined == #'error
+  | let decided = results.filter(~keep: fun (r): !(r is_a Undetermined))
+    error(~who: who,
+          "could not decide " +& open.length()
+            +& (if open.length() == 1 | " question" | " questions")
+            +& " (" +& kinds_of(open) +& ")"
+            +& ", so this is neither a pass nor a complete list of findings.\n"
+            +& join(open.map(fun (r): "  " +& describe(r)), "\n") +& "\n"
+            +& (if decided.length() == 0
+                | "Nothing else was found.\n"
+                | "What it did find:\n" +& join(decided.map(fun (r): "  " +& describe(r)), "\n") +& "\n")
+            +& "(This is an error because of ~undetermined: #'error.)")
+  if results.length() == 0 | [Pass()] | results
+
+
+// ----- The analyses -----
+
+// verify_mutual_exclusion applies only to a scope whose combiner is
+// only_one_applicable. If neither scope has that combiner, there is
+// nothing to check, and [Pass()] would be misleading, so it is an error.
+fun require_scope(who :: Symbol, rs :: RuleSet, combiner :: Symbol):
+  unless rs.line_combiner == combiner || rs.cart_combiner == combiner
+  | error(~who: who,
+          "nothing to check: this analysis is for a scope whose combiner is "
+            +& combiner +& ", and this rule set has line_combiner: " +& rs.line_combiner
+            +& " and cart_combiner: " +& rs.cart_combiner)
+
+// Each analysis returns [Pass()], or a list of findings and
+// undetermined results.
+
+fun verify_mutual_exclusion(rs :: RuleSet,
+                            ~timeout: timeout = 10,
+                            ~max_lines: max_lines = 25,
+                            ~undetermined: undetermined = #'report) :: List:
+  let o = options(#'verify_mutual_exclusion, timeout, max_lines, undetermined)
+  require_scope(#'verify_mutual_exclusion, rs, #'only_one_applicable)
+  finish(#'verify_mutual_exclusion, mutual_exclusion_results(rs, o), o)
+
+fun check_reachability(rs :: RuleSet,
+                       ~timeout: timeout = 10,
+                       ~max_lines: max_lines = 25,
+                       ~undetermined: undetermined = #'report) :: List:
+  let o = options(#'check_reachability, timeout, max_lines, undetermined)
+  finish(#'check_reachability, reachability_results(rs, o), o)
+
+fun check_clamp_activation(rs :: RuleSet,
+                           ~timeout: timeout = 10,
+                           ~max_lines: max_lines = 25,
+                           ~undetermined: undetermined = #'report) :: List:
+  let o = options(#'check_clamp_activation, timeout, max_lines, undetermined)
+  finish(#'check_clamp_activation, clamp_results(rs, o), o)

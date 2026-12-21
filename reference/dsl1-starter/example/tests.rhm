@@ -1,0 +1,22 @@
+#lang pricing/check
+
+// Sample carts for the farm stand, with prices computed by hand.
+
+import: "rules.rhm" as shop
+
+// No farm-stand rule depends on the customer, so every cart uses this one.
+def anyone = Customer("regular", #false)
+
+fun total(cart): dollars(price_cart(shop.the_rule_set, cart).total)
+
+// Three apples at $2.00 are $6.00. Apples are 10% off.
+check: total(Cart([Line("apples", 3, 2.00)], anyone)) ~is "$5.40"
+
+// Twelve pears at $2.00 are $24.00. The dozen gets $2 off the line, which
+// leaves $22.00. An order from $20 up to $50 gets $2 off.
+check: total(Cart([Line("pears", 12, 2.00)], anyone)) ~is "$20.00"
+
+// Twelve apples at $5.00 are $60.00. Both line offers apply to the
+// $60.00: $6.00 off and $2.00 off, which leaves $52.00. An order of $50
+// or more gets 10% off.
+check: total(Cart([Line("apples", 12, 5.00)], anyone)) ~is "$46.80"

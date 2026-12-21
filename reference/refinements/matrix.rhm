@@ -1,0 +1,122 @@
+#lang shplait/liquid
+
+// A matrix stored row-major in one flat array: cell (i, j) of an
+// r-by-c matrix lives at slot i * c + j.  The refinements say which
+// indices are in range, and the checker proves every access is.
+//
+// This file does not verify.  One refinement is missing, one is wrong,
+// and one piece of code is wrong.  Make it verify, and record, for each
+// change, the message that led you to it and what its counterexample
+// told you about the program.
+
+type Matrix
+| matrix(rows :: {r :: Int | r >= 0},
+         cols :: {c :: Int | c >= 0},
+         cells :: Arrayof(Int))
+
+measure fun rows(m :: Matrix) :: Int:
+  match m
+  | matrix(r, c, cells): r
+
+measure fun cols(m :: Matrix) :: Int:
+  match m
+  | matrix(r, c, cells): c
+
+fun make({r :: Int | r >= 0}, {c :: Int | c >= 0})
+    :: {m :: Matrix | rows(m) == r && cols(m) == c}:
+  matrix(r, c, make_array(r * c, 0))
+
+// The slot of cell (i, j): the one place the arithmetic lives.
+fun index(m :: Matrix,
+          {i :: Int | i >= 0 && i < rows(m)},
+          {j :: Int | j >= 0 && j < cols(m)})
+    :: {k :: Int | k >= 0 && k < rows(m) * cols(m)}:
+  match m
+  | matrix(r, c, cells): i * c + j
+
+fun get(m :: Matrix,
+        {i :: Int | i >= 0 && i < rows(m)},
+        {j :: Int | j >= 0 && j < cols(m)}) :: Int:
+  match m
+  | matrix(r, c, cells): cells[index(m, i, j)]
+
+fun set(m :: Matrix,
+        {i :: Int | i >= 0 && i < rows(m)},
+        {j :: Int | j >= 0 && j < cols(m)},
+        v :: Int) :: Void:
+  match m
+  | matrix(r, c, cells): cells[index(m, i, j)] := v
+
+// Shplait has no loops, so a loop is a recursive function.
+
+// Fill every cell with i * 10 + j, so a cell's value says where it is.
+fun fill_loop(m :: Matrix,
+              {i :: Int | i >= 0 && i <= rows(m)}, //this is the problematic argument
+              {j :: Int | j >= 0 && j <= cols(m)}) :: Void:
+  cond
+  | i == rows(m): #void
+  | j == cols(m): fill_loop(m, i + 1, 0) // here is where first error is coming from
+  | ~else:
+      set(m, i, j, i * 10 + j)
+      fill_loop(m, i, j + 1)
+
+fun fill(m :: Matrix) :: Void:
+  fill_loop(m, 0, 0)
+
+fun transpose_loop(m :: Matrix,
+                   {t :: Matrix | rows(t) == cols(m) && cols(t) == rows(m)},
+                   {i :: Int | i >= 0 && i <= rows(m)},
+                   {j :: Int | j >= 0 && j <= cols(m)}) :: Void:
+  cond
+  | i == rows(m): #void
+  | j == cols(m): transpose_loop(m, t, i + 1, 0)
+  | ~else:
+      set(t, j, i, get(m, i, j))
+      transpose_loop(m, t, i, j + 1)
+
+fun transpose(m :: Matrix)
+    :: {t :: Matrix | rows(t) == cols(m) && cols(t) == rows(m)}:
+  def t = make(cols(m), rows(m))
+  transpose_loop(m, t, 0, 0)
+  t
+
+// Elementwise sum of two matrices of the same shape.
+fun add_loop(a :: Matrix,
+             {b :: Matrix | rows(b) == rows(a) && cols(b) == cols(a)}, // this is the problematic argument 
+             {s :: Matrix | rows(s) == rows(a) && cols(s) == cols(a)},
+             {i :: Int | i >= 0 && i <= rows(a)},
+             {j :: Int | j >= 0 && j <= cols(a)}) :: Void:
+  cond
+  | i == rows(a): #void // i guess this is end 
+  | j == cols(a): add_loop(a, b, s, i + 1, 0)
+  | ~else:
+      set(s, i, j, get(a, i, j) + get(b, i, j))
+      add_loop(a, b, s, i, j + 1)
+
+fun add(a :: Matrix, {b :: Matrix | rows(b) == rows(a) && cols(b) == cols(a)})
+    :: {s :: Matrix | rows(s) == rows(a) && cols(s) == cols(a)}: // && rows(s) == rows(b) && cols(s) == cols(b)}: //something wehre we should also worry about the b? 
+  def s = make(rows(a), cols(a))
+  add_loop(a, b, s, 0, 0) // call to add loop erroring
+  s
+
+// A theorem: transposing twice gives back a matrix of the same shape.
+// The checker proves it from the type of `transpose` alone.
+fun twice(m :: Matrix)
+    :: {u :: Matrix | rows(u) == rows(m) && cols(u) == cols(m)}:
+  transpose(transpose(m)) // wasn't actually transposing twice 
+
+def m23 = make(2, 3)
+fill(m23)
+
+check:
+  get(m23, 1, 2)
+  ~is 12
+check:
+  get(transpose(m23), 2, 1)
+  ~is 12
+check:
+  get(add(m23, m23), 1, 2)
+  ~is 24
+check:
+  get(twice(m23), 1, 2)
+  ~is 12

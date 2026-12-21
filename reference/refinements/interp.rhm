@@ -1,0 +1,91 @@
+#lang shplait/liquid
+
+// A well-scoped interpreter for a fragment of Core Paret: numbers,
+// `+`, variables, functions and application, with the constructor
+// names of the Interpreter assignment.  The environment is data here
+// rather than a `Mapof`, because the checker has to reason about it.
+//
+// The theorem: if `e` is closed in the names of `env`, then
+// `interp_env(e, env)` never looks up an unbound variable.
+//
+// This file does not verify: two of its refinements are missing (the
+// code is right).  Make it verify.
+
+type Op
+| op_plus()
+
+type Expr
+| e_num(n :: Int)
+| e_op(op :: Op, left :: Expr, right :: Expr)
+| e_lam(param :: Symbol, body :: Expr)
+| e_app(fn :: Expr, arg :: Expr)
+| e_var(name :: Symbol)
+
+// The names an environment binds, without the values.
+type Scope
+| mt_scope()
+| in_scope(name :: Symbol, more :: Scope)
+
+type Env
+| mt_env()
+| bind(name :: Symbol, val :: Value, more :: Env)
+
+type Value
+| v_num(n :: Int)
+| v_fun(param :: Symbol, 
+        body:: {b :: Expr | closed_in(b, in_scope(param, names(env)))} , // the checker has to know that the body is closed in that (extended) environment
+        env :: Env)
+
+measure fun names(env :: Env) :: Scope:
+  match env
+  | mt_env(): mt_scope()
+  | bind(name, val, more): in_scope(name, names(more))
+
+measure fun bound(x :: Symbol, s :: Scope) :: Boolean:
+  match s
+  | mt_scope(): #false
+  | in_scope(name, more): name == x || bound(x, more)
+
+measure fun closed_in(e :: Expr, s :: Scope) :: Boolean:
+  match e
+  | e_num(n): #true
+  | e_op(op, left, right): closed_in(left, s) && closed_in(right, s)
+  | e_lam(param, body): closed_in(body, in_scope(param, s))
+  | e_app(fn, arg): closed_in(fn, s) && closed_in(arg, s)
+  | e_var(name): bound(name, s)
+
+fun impossible({why :: String | false}) :: Value:
+  error(#'interp, why)
+
+fun lookup(x :: Symbol, {env :: Env | bound(x, names(env))} ) :: Value: //make sure that x is bound 
+  match env
+  | mt_env(): impossible("unbound identifier") //lookup can't occur in the empty environment
+  | bind(name, val, more):
+      if name == x
+      | val
+      | lookup(x, more)
+
+fun as_num(v :: Value) :: Int:
+  match v
+  | v_num(n): n
+  | v_fun(p, b, e): error(#'interp, "not a number")
+
+fun interp_env({e :: Expr | closed_in(e, names(env))}, env :: Env) :: Value:
+  match e
+  | e_num(n): v_num(n)
+  | e_op(op, left, right):
+      v_num(as_num(interp_env(left, env)) + as_num(interp_env(right, env)))
+  | e_lam(param, body): v_fun(param, body, env)
+  | e_app(fn, arg):
+      match interp_env(fn, env)
+      | v_fun(param, body, cenv):
+          interp_env(body, bind(param, interp_env(arg, env), cenv))
+      | v_num(n): error(#'interp, "not a function")
+  | e_var(name): lookup(name, env)
+
+fun interp({e :: Expr | closed_in(e, mt_scope())}) :: Value:
+  interp_env(e, mt_env())
+
+check:
+  interp(e_app(e_lam(#'x, e_op(op_plus(), e_var(#'x), e_num(1))), e_num(41)))
+  ~is v_num(42)

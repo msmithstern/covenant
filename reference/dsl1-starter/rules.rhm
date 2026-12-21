@@ -1,0 +1,94 @@
+#lang pricing
+
+// A bookstores's discount policy
+
+/*
+For reference
+
+It sells a paid membership at two tiers, gold and silver;
+everyone else is a regular customer. (So, a customer’s
+tier is one of gold, silver, and regular.)
+
+The shop offers these discounts:
+
+- a gold member buying a book gets 15% off that line;
+- a silver member buying a book gets 10% off;
+- anyone ordering five or more copies of the same item
+(it need not be a book) gets 12% off;
+- a gold member ordering five or more copies of a book
+gets 20% off.
+
+When a line qualifies for more than one
+offer, an offer for members takes priority over one that
+is open to everyone, and the gold member’s 20% offer
+takes priority over the 15% one. On a single line of the
+cart, at most one offer applies.
+
+On the cart as a whole, there are three discounts:
+- staff get 25% off;
+- a regular customer gets $5 off an order of $30 or more;
+- a member (gold or silver) gets $3 off
+
+These are meant for different people, so no two of them
+should ever apply to the same cart. The shop also never
+wants a discount to be bigger than the price it is applied
+to (e.g., $3 off a $2 order).
+*/
+
+//customer tier [gold, silver or regular]
+
+rule gold_member_book:
+  scope: line
+  when: CondAnd(CondCmp("==", CondLineField("product"), CondLiteral("book")),
+                CondCmp("==", CondCustomerField("tier"), CondLiteral("gold")))
+  effect: Percent(15)
+
+rule silver_member_book:
+  scope: line
+  when: CondAnd(CondCmp("==", CondLineField("product"), CondLiteral("book")),
+                CondCmp("==", CondCustomerField("tier"), CondLiteral("silver")))
+  effect: Percent(10)
+
+rule five_same_item:
+  scope: line
+  when: CondCmp(">=", CondLineField("qty"), CondLiteral(5)) // 5 or more of same item
+  effect: Percent(12)
+
+rule five_same_book_gold:
+  scope: line
+  when: CondAnd(CondAnd(
+                  CondCmp("==", CondLineField("product"), CondLiteral("book")),
+                  CondCmp("==", CondCustomerField("tier"), CondLiteral("gold"))),
+                CondCmp(">=", CondLineField("qty"), CondLiteral(5)))
+  effect: Percent(20)
+          
+// cart discounts
+rule staff:
+  scope: cart
+  when: CondCustomerField("is_employee")
+  effect: Percent(25)
+
+rule five_off_thirty_reg:
+  scope: cart
+  when: CondAnd(
+          CondNot(CondCustomerField("is_employee")),
+          CondAnd(CondCmp(">=", CondCartField("subtotal"), CondLiteral(30)), //deal applies if subtotal greater than 30
+                  CondCmp("==", CondCustomerField("tier"), CondLiteral("regular")))) // only applies to regular customer
+  effect: Amount(5)
+
+rule three_off_mem:
+  scope: cart
+  when: CondAnd(
+          CondCmp(">=", CondCartField("subtotal"), CondLiteral(3)),
+          CondAnd(
+            CondNot(CondCustomerField("is_employee")),
+            CondOr(CondCmp("==", CondCustomerField("tier"), CondLiteral("gold")), //either gold
+                   CondCmp("==", CondCustomerField("tier"), CondLiteral("silver"))))) // or silver
+  effect: Amount(3)
+
+//set of rules
+
+rule_set the_rule_set:
+  rules: [five_same_book_gold, gold_member_book, silver_member_book, five_same_item, staff, five_off_thirty_reg, three_off_mem]
+  line_combiner: first_applicable
+  cart_combiner: only_one_applicable

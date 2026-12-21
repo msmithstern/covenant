@@ -1,0 +1,234 @@
+#lang rhombus
+
+// Predicates: the condition language shared by `rule`, `transfer` and
+// (later) split `charge:` and `settle`.
+//
+//   pred  ::= pred || pred  |  pred && pred  |  ! pred  |  ( pred )  |  atom
+//   atom  ::= merchant|memo|id  (== | contains | starts_with)  "text"
+//          |  amount  (== | < | <= | > | >=)  number
+//          |  date    (== | < | <= | > | >=)  "YYYY-MM-DD"
+//          |  account == <account name>
+//          |  account is credit|checking|savings
+//
+// `!` binds tighter than `&&`, which binds tighter than `||`. Text
+// literals are uppercased when parsed (matching is case-insensitive,
+// against the transaction's uppercase keys); amounts become cents and
+// dates day numbers. Account names are checked against the program's
+// declarations in check.rhm (`account_refs`).
+
+import:
+  "txn.rhm" open
+  "values.rkt" open
+  "errors.rkt" open
+
+export:
+  Pred PAnd POr PNot PText PNum PAccount PKind
+  parse_pred parse_pred_terms eval_pred pred_fields account_refs
+
+class Pred(): nonfinal
+class PAnd(left :: Pred, right :: Pred): extends Pred
+class POr(left :: Pred, right :: Pred): extends Pred
+class PNot(arg :: Pred): extends Pred
+// field: "merchant", "memo" or "id"; op: "==", "contains", "starts_with";
+// text: uppercased
+class PText(field :: String, op :: String, text :: String): extends Pred
+// field: "amount" (cents) or "date" (day number); op: == < <= > >=
+class PNum(field :: String, op :: String, value :: Int): extends Pred
+class PAccount(name :: String, at :: Syntax): extends Pred
+class PKind(kind :: String): extends Pred
+
+def text_fields = ["merchant", "memo", "id"]
+def text_ops = ["==", "contains", "starts_with"]
+def num_ops = ["==", "<", "<=", ">", ">="]
+def kinds = ["credit", "checking", "savings"]
+
+// ---------------------------------------------------------- parsing
+
+// What kind of term a syntax object is.
+fun op_name(t :: Syntax) :: maybe(String):
+  match t
+  | '$(o :: Operator)': to_string(o.unwrap_op())
+  | ~else: #false
+
+fun id_name(t :: Syntax) :: maybe(String):
+  match t
+  | '$(i :: Identifier)': to_string(i.unwrap())
+  | ~else: #false
+
+fun word(t :: Syntax) :: maybe(String):
+  op_name(t) || id_name(t)
+
+class Cursor(ts :: List, mutable i :: Int, whole :: Syntax):
+  method peek() :: maybe(Syntax):
+    if i < ts.length() | ts[i] | #false
+  method next() :: Syntax:
+    let t = peek() || static_error("this condition ends too early", ts[ts.length() - 1])
+    i := i + 1
+    t
+  method at_word(w :: String) :: Boolean:
+    let t = peek()
+    (t && word(t) == w) && #true
+
+// A predicate from the group after `when:` (or `charge:` ...).
+fun parse_pred(g :: Syntax) :: Pred:
+  parse_pred_terms(g.unwrap_group(), g)
+
+// A predicate from some of a group's terms (a settle's condition, before
+// `for <amount>`). `g` is the whole group.
+fun parse_pred_terms(ts :: List, g :: Syntax) :: Pred:
+  let c = Cursor(ts, 0, g)
+  let p = parse_or(c)
+  match c.peek()
+  | #false: p
+  | t: static_error("unexpected `" +& t.to_source_string() +& "` in a condition", t)
+
+fun parse_or(c :: Cursor) :: Pred:
+  for values(left :: Pred = parse_and(c)) (_: 0..):
+    break_when !c.at_word("||")
+    c.next()
+    POr(left, parse_and(c))
+
+fun parse_and(c :: Cursor) :: Pred:
+  for values(left :: Pred = parse_not(c)) (_: 0..):
+    break_when !c.at_word("&&")
+    c.next()
+    PAnd(left, parse_not(c))
+
+fun parse_not(c :: Cursor) :: Pred:
+  if c.at_word("!")
+  | c.next()
+    PNot(parse_not(c))
+  | parse_atom(c)
+
+def condition_example = "expected a condition such as `merchant contains \"TRADER JOE\"`"
+
+fun parse_atom(c :: Cursor) :: Pred:
+  let t = c.next()
+  match t
+  | '($(inner :: Group))':
+      let c2 = Cursor(inner.unwrap_group(), 0, inner)
+      let p = parse_or(c2)
+      match c2.peek()
+      | #false: p
+      | u: static_error("unexpected `" +& u.to_source_string() +& "` in a condition", u)
+  | ~else:
+      match id_name(t)
+      | f when text_fields.contains(f):
+          let op = c.next()
+          unless text_ops.contains(word(op) || "")
+          | static_error("`" +& f +& "` is compared with ==, contains or starts_with", op)
+          PText(f, word(op), text_literal(c, f))
+      | f when f == "amount" || f == "date":
+          let op = c.next()
+          unless num_ops.contains(word(op) || "")
+          | static_error("`" +& f +& "` is compared with ==, <, <=, > or >=", op)
+          PNum(f, word(op), if f == "amount" | amount_literal(c) | date_literal(c))
+      | "account":
+          let op = c.next()
+          match word(op)
+          | "==":
+              let a = c.next()
+              PAccount(id_name(a) || static_error("expected an account name", a), a)
+          | "is":
+              let k = c.next()
+              unless kinds.contains(id_name(k) || "")
+              | static_error("expected credit, checking or savings", k)
+              PKind(id_name(k))
+          | ~else: static_error("`account` is compared with `==` (an account name) "
+                                  +& "or `is` (credit, checking or savings)",
+                                op)
+      | f :: String:
+          static_error("unknown field `" +& f
+                         +& "`; expected merchant, memo, id, amount, date or account",
+                       t)
+      | ~else:
+          static_error(condition_example, t)
+
+fun text_literal(c :: Cursor, f :: String) :: String:
+  let t = c.next()
+  match t
+  | '$(s :: String)': s.unwrap().upcase()
+  | ~else: static_error("`" +& f +& "` is compared with a string such as \"...\"", t)
+
+fun amount_literal(c :: Cursor) :: Int:
+  fun cents(n :: Syntax) :: Int:
+    match number_to_cents(n.unwrap())
+    | v :: Int: v
+    | problem: static_error(problem, n)
+  let t = c.next()
+  match t
+  | '$(n :: Number)': cents(n)
+  | ~else:
+      if op_name(t) == "-"
+      | let n = c.next()
+        match n
+        | '$(m :: Number)': - cents(m)
+        | ~else: static_error("`amount` is compared with a number such as 40.00", n)
+      | static_error("`amount` is compared with a number such as 40.00", t)
+
+fun date_literal(c :: Cursor) :: Int:
+  let t = c.next()
+  match t
+  | '$(s :: String)':
+      match parse_date(s.unwrap(), "YYYY-MM-DD")
+      | d :: Int: d
+      | problem: static_error(problem, s)
+  | ~else: static_error("`date` is compared with a string \"YYYY-MM-DD\"", t)
+
+// ------------------------------------------------------- evaluation
+
+fun compare(op :: String, a :: Int, b :: Int) :: Boolean:
+  match op
+  | "==": a == b
+  | "<": a < b
+  | "<=": a <= b
+  | ">": a > b
+  | ">=": a >= b
+
+// Does `p` hold for transaction `t`? `kind_of` maps an account name to
+// its kind. A transaction without an id matches no `id` condition.
+fun eval_pred(p :: Pred, t :: Transaction, kind_of :: Map) :: Boolean:
+  match p
+  | PAnd(l, r): eval_pred(l, t, kind_of) && eval_pred(r, t, kind_of)
+  | POr(l, r): eval_pred(l, t, kind_of) || eval_pred(r, t, kind_of)
+  | PNot(a): !eval_pred(a, t, kind_of)
+  | PText(f, op, text):
+      let v :: maybe(String):
+        match f
+        | "merchant": t.merchant_key
+        | "memo": t.memo_key
+        | "id": t.id && t.id.upcase()
+      match v
+      | #false: #false
+      | s :: String:
+          match op
+          | "==": s == text
+          | "contains": s.contains(text)
+          | "starts_with": s.starts_with(text)
+  | PNum(f, op, value): compare(op, if f == "amount" | t.amount | t.date, value)
+  | PAccount(name, _): t.account == name
+  | PKind(kind): kind_of.get(t.account, #false) == kind
+
+// ----------------------------------------------------------- queries
+
+// The fields a predicate mentions, in record order.
+fun pred_fields(p :: Pred) :: List:
+  fun walk(p :: Pred) :: Set:
+    match p
+    | PAnd(l, r): walk(l) ++ walk(r)
+    | POr(l, r): walk(l) ++ walk(r)
+    | PNot(a): walk(a)
+    | PText(f, _, _): {f}
+    | PNum(f, _, _): {f}
+    | ~else: {"account"}
+  let fs = walk(p)
+  ["date", "merchant", "memo", "id", "amount", "account"].filter(~keep: fun (f): fs.contains(f))
+
+// The `account == <name>` atoms, for checking the names.
+fun account_refs(p :: Pred) :: List:
+  match p
+  | PAnd(l, r): account_refs(l) ++ account_refs(r)
+  | POr(l, r): account_refs(l) ++ account_refs(r)
+  | PNot(a): account_refs(a)
+  | a :: PAccount: [a]
+  | ~else: []

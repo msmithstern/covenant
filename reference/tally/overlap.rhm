@@ -1,0 +1,300 @@
+#lang rhombus
+
+// The overlap check: no transaction may match two rules (category rules
+// and transfer rules alike). It runs at compile time.
+//
+// Modeled on the Pricing Rules starter kit (reference/dsl1-starter,
+// pricing/encode.rhm and pricing/verifier.rhm): for each pair of rules,
+// Z3 is asked whether both predicates can hold of one transaction (one
+// query per pair of the rules' `||`-free cases; see "splitting" below);
+// an "unknown" answer is retried under other random seeds; and a model
+// Z3 finds is replayed through the interpreter (pred.rhm's eval_pred)
+// before it is reported.
+//
+// The encoding. A transaction is the constants
+//   merchant memo id : String     uppercase keys (pred.rhm uppercases literals)
+//   has_id : Bool                 whether the transaction has an id
+//   amount : Int                  cents
+//   date : Int                    day number, years 1000..9999 (what a
+//                                 "YYYY-MM-DD" literal can name)
+//   account : Int                 index into the declared accounts
+//
+// Outcomes for a pair:
+//   unsat      the rules never overlap (a proof, assuming the encoding
+//              agrees with eval_pred and Z3 is right)
+//   sat        a static error, with the example transaction
+//   unknown    Z3 gave up (after the retries) or ran out of time: a
+//              compile-time warning saying the overlap could not be
+//              ruled out. The run-time check in run.rhm still catches a
+//              transaction that matches both.
+// If the expansion sandbox forbids running Z3 (DrRacket's background
+// expansion), the check is skipped silently, as in Liquid Shplait; it
+// runs again under `raco make`. If Z3 is not installed, that is a
+// static error.
+
+import:
+  "ast.rhm" open
+  "pred.rhm" open
+  "txn.rhm" open
+  "values.rkt" open
+  "errors.rkt" open
+  "z3.rkt" open
+
+export:
+  check_overlaps
+  pred_smt
+  as_key
+  nnf
+  case_pairs
+
+def seconds = 10
+// As in the Pricing verifier: an "unknown" may depend on Z3's random
+// seed, so it is retried under each of these. A timeout is not retried.
+def other_seeds = [1, 2, 3]
+
+def vars = ["merchant", "memo", "id", "has_id", "amount", "date", "account"]
+def min_day = parse_date("1000-01-01", "YYYY-MM-DD")
+def max_day = parse_date("9999-12-31", "YYYY-MM-DD")
+
+// ---------------------------------------------------------- encoding
+
+fun smt_op(op :: String) :: String:
+  if op == "==" | "=" | op
+
+// SMT-LIB for a predicate. `index` maps an account name to its index;
+// `kinds` lists the declared kind of each account, by index.
+fun pred_smt(p :: Pred, index :: Map, kinds :: List) :: String:
+  fun rec(p :: Pred) :: String: pred_smt(p, index, kinds)
+  match p
+  | PAnd(l, r): "(and " +& rec(l) +& " " +& rec(r) +& ")"
+  | POr(l, r): "(or " +& rec(l) +& " " +& rec(r) +& ")"
+  | PNot(a): "(not " +& rec(a) +& ")"
+  | PText(f, op, text):
+      let lit = tally_smt_string(text)
+      let atom:
+        match op
+        | "==": "(= " +& f +& " " +& lit +& ")"
+        | "contains": "(str.contains " +& f +& " " +& lit +& ")"
+        | "starts_with": "(str.prefixof " +& lit +& " " +& f +& ")"
+      (if f == "id" | "(and has_id " +& atom +& ")" | atom)
+  | PNum(f, op, v): "(" +& smt_op(op) +& " " +& f +& " " +& v +& ")"
+  | PAccount(name, _): "(= account " +& index[name] +& ")"
+  | PKind(kind):
+      let is = for List (k: kinds, i: 0..):
+        keep_when k == kind
+        "(= account " +& i +& ")"
+      match is
+      | []: "false"
+      | [one]: one
+      | ~else: "(or " +& String.join(is, " ") +& ")"
+
+// ------------------------------------------------- splitting into cases
+//
+// Z3's string solver can time out on a disjunction of text conditions
+// even when each disjunct alone is decided at once (e.g. `merchant
+// contains "CHASE CREDIT CRD"` against `merchant starts_with "TRADER
+// JOE" || merchant contains "WHOLEFDS"`). So each rule's condition is put
+// in negation normal form (negations pushed down to the atoms, so
+// `!(x && y)` becomes `!x || !y`) and split at its `||`s into cases,
+// each a conjunction of atoms and negated atoms. The rule matches a
+// transaction iff one of its cases does, so two rules overlap iff some
+// pair of cases (one from each) can hold together. Each case pair is
+// asked separately.
+
+// Negation normal form. `neg` says whether `p` is under a `!`.
+fun nnf(p :: Pred, neg :: Boolean) :: Pred:
+  match p
+  | PNot(a): nnf(a, !neg)
+  | PAnd(l, r):
+      if neg | POr(nnf(l, #true), nnf(r, #true)) | PAnd(nnf(l, #false), nnf(r, #false))
+  | POr(l, r):
+      if neg | PAnd(nnf(l, #true), nnf(r, #true)) | POr(nnf(l, #false), nnf(r, #false))
+  | atom: (if neg | PNot(atom) | atom)
+
+// How many cases an NNF condition splits into (computed before building
+// them, since a conjunction of disjunctions multiplies).
+fun case_count(p :: Pred) :: Int:
+  match p
+  | PAnd(l, r): case_count(l) * case_count(r)
+  | POr(l, r): case_count(l) + case_count(r)
+  | ~else: 1
+
+// The cases of an NNF condition: a list of `||`-free conditions whose
+// disjunction is `p`.
+fun cases_of(p :: Pred) :: List:
+  match p
+  | PAnd(l, r):
+      for List (x: cases_of(l)):
+        each y: cases_of(r)
+        PAnd(x, y)
+  | POr(l, r): cases_of(l) ++ cases_of(r)
+  | atom: [atom]
+
+// Above this many case pairs for one pair of rules, the two whole
+// conditions are asked in one query instead.
+def max_case_pairs = 64
+
+// The pairs of conditions to ask Z3 about for rules `a` and `b`.
+fun case_pairs(a :: Pred, b :: Pred) :: List:
+  let na = nnf(a, #false)
+  let nb = nnf(b, #false)
+  if case_count(na) * case_count(nb) > max_case_pairs
+  | [[a, b]]
+  | for List (x: cases_of(na)):
+      each y: cases_of(nb)
+      [x, y]
+
+fun query(a :: Pred, b :: Pred, index :: Map, kinds :: List) :: String:
+  "(declare-const merchant String)\n"
+    +& "(declare-const memo String)\n"
+    +& "(declare-const id String)\n"
+    +& "(declare-const has_id Bool)\n"
+    +& "(declare-const amount Int)\n"
+    +& "(declare-const date Int)\n"
+    +& "(declare-const account Int)\n"
+    +& "(assert (and (<= 0 account) (< account " +& kinds.length() +& ")))\n"
+    +& "(assert (and (<= " +& min_day +& " date) (<= date " +& max_day +& ")))\n"
+    +& "(assert (=> (not has_id) (= id \"\")))\n"
+    +& "(assert " +& pred_smt(a, index, kinds) +& ")\n"
+    +& "(assert " +& pred_smt(b, index, kinds) +& ")\n"
+
+// ------------------------------------------------------------ asking
+
+class Unsat()
+class Sat(model :: Map)         // var name -> Racket value
+class GaveUp(reason :: String)
+class Skipped()
+
+fun ask(smt :: String, at :: Syntax):
+  fun put(options :: String) :: String:
+    try:
+      tally_z3_run(options +& smt, String.join(vars, " "), seconds)
+      ~catch e :: Exn.Fail:
+        // z3 not found (or not runnable): Tally cannot check the rules.
+        static_error(e.message, at)
+  let answer :: String:
+    for values(a :: String = put("")):
+      each seed: other_seeds
+      if a.starts_with("unknown ")
+      | put("(set-option :smt.random_seed " +& seed +& ")\n")
+      | a
+  cond
+  | answer == "unsat": Unsat()
+  | answer == "no-subprocess": Skipped()
+  | answer == "timeout": GaveUp("Z3 ran out of time (" +& seconds +& " s)")
+  | answer.starts_with("unknown "):
+      GaveUp("Z3 could not decide it in " +& (other_seeds.length() + 1)
+               +& " attempts (" +& answer.substring(8, answer.length()) +& ")")
+  | answer.starts_with("sat\n"):
+      Sat(for Map (line: answer.split("\n").drop(1)):
+            let sp = line.find(" ")
+            values(line.substring(0, sp), tally_z3_value(line.substring(sp + 1, line.length()))))
+  | ~else:
+      static_error("internal error: Z3 rejected the overlap query Tally wrote "
+                     +& "(a bug in Tally, not in your rules). Z3 said: " +& answer,
+                   at)
+
+// ----------------------------------------------------------- witnesses
+
+// Z3 may put lowercase letters in a string. Keys are uppercase, so such
+// a string is not a real key. Replacing each character that uppercasing
+// would change by one character that appears in no literal of the two
+// rules keeps every condition's truth value (no literal can gain or lose
+// an occurrence), so the result is a real key that both rules match.
+fun literals(p :: Pred) :: List:
+  match p
+  | PAnd(l, r): literals(l) ++ literals(r)
+  | POr(l, r): literals(l) ++ literals(r)
+  | PNot(a): literals(a)
+  | PText(_, _, text): [text]
+  | ~else: []
+
+fun as_key(s :: ReadableString, avoid :: List) :: String:
+  let filler :: String:
+    (for any (c: ["#", "_", "~", "Q", "Z", "X", "9"]):
+       (for all (lit: avoid): !lit.contains(c)) && c)
+      || "★"
+  String.append(& (for List (c: String.to_list(s.snapshot())):
+                     let one = String.from_list([c])
+                     if one.upcase() == one | one | filler))
+
+fun witness(model :: Map, accounts :: List, avoid :: List) :: Transaction:
+  fun text(name :: String) :: String:
+    match model.get(name, #false)
+    | s :: ReadableString: as_key(s, avoid)
+    | ~else: ""
+  fun int(name :: String, default :: Int) :: Int:
+    match model.get(name, #false)
+    | n :: Int: n
+    | ~else: default
+  let i = math.max(0, math.min(accounts.length() - 1, int("account", 0)))
+  transaction(~date: math.max(min_day, math.min(max_day, int("date", 0))),
+              ~merchant: text("merchant"),
+              ~memo: text("memo"),
+              ~amount: int("amount", 0),
+              ~account: accounts[i].name,
+              ~id: if model.get("has_id", #false) == #true | text("id") | #false,
+              ~origin: "Z3")
+
+fun show_field(t :: Transaction, f :: String) :: String:
+  fun q(s :: String): "\"" +& s +& "\""
+  match f
+  | "date": "date " +& day_to_iso(t.date)
+  | "merchant": "merchant " +& q(t.merchant)
+  | "memo": "memo " +& q(t.memo)
+  | "id": (if t.id | "id " +& q(t.id) | "no id")
+  | "amount": "amount " +& format_cents(t.amount)
+  | "account": "account " +& t.account
+
+fun describe(r :: RuleDecl) :: String:
+  (if r.transfer | "transfer rule `" | "rule `") +& r.name +& "`"
+
+// ------------------------------------------------------------ the check
+
+// Asks about each case pair in turn. A sat case pair is an overlap,
+// whatever the other pairs answer (later pairs are not asked). Only if
+// no pair is sat does an unknown one make the answer GaveUp (the first
+// such reason); if every pair is unsat, the rules never overlap.
+fun ask_cases(pairs :: List, index :: Map, kinds :: List, at :: Syntax):
+  let (result, gave_up):
+    for values(result = #false, gave_up = #false):
+      each [x, y]: pairs
+      break_when result
+      match ask(query(x, y, index, kinds), at)
+      | s :: Sat: values(s, gave_up)
+      | s :: Skipped: values(s, gave_up)
+      | g :: GaveUp: values(#false, gave_up || g)
+      | _ :: Unsat: values(#false, gave_up)
+  result || gave_up || Unsat()
+
+fun check_overlaps(rules :: List, accounts :: List):
+  when rules.length() >= 2
+  | let index = for Map (a: accounts, i: 0..): values(a.name, i)
+    let kinds = for List (a: accounts): a.kind
+    let kind_of = for Map (a: accounts): values(a.name, a.kind)
+    for (i: 0..rules.length()):
+      each j: (i + 1)..rules.length()
+      let a :: RuleDecl = rules[i]
+      let b :: RuleDecl = rules[j]
+      let pair = describe(a) +& " (line " +& line_of(a.at) +& ") and " +& describe(b)
+      match ask_cases(case_pairs(a.pred, b.pred), index, kinds, b.at)
+      | _ :: Unsat: #void
+      | _ :: Skipped: #void
+      | g :: GaveUp:
+          warn(location_of(b.at),
+               "could not rule out an overlap between " +& pair +& ": " +& g.reason
+                 +& ". A transaction that matches both is an error when the program runs.")
+      | s :: Sat:
+          let t = witness(s.model, accounts, literals(a.pred) ++ literals(b.pred))
+          unless eval_pred(a.pred, t, kind_of) && eval_pred(b.pred, t, kind_of)
+          | static_error("internal error: Z3's example for an overlap between " +& pair
+                           +& " does not match both when replayed (a bug in Tally)",
+                         b.at)
+          let fields = (for Set (f: pred_fields(a.pred) ++ pred_fields(b.pred)): f)
+          let shown = for List (f: ["date", "merchant", "memo", "id", "amount", "account"]):
+            keep_when fields.contains(f)
+            show_field(t, f)
+          static_error(pair +& " both match a transaction with " +& String.join(shown, ", ")
+                         +& "; a transaction may match at most one rule",
+                       b.at)
+  #void

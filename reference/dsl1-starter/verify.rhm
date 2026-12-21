@@ -1,0 +1,20 @@
+#lang pricing/check
+
+// The properties of the farm stand's policy, checked over all carts.
+
+import: "rules.rhm" as shop
+
+def exclusion = verify_mutual_exclusion(shop.the_rule_set)
+println("No two offers on the cart apply together:")
+for (r in exclusion): println("  " +& describe(r))
+check: exclusion ~is [Pass()]
+
+def reachability = check_reachability(shop.the_rule_set)
+println("Every offer can apply:")
+for (r in reachability): println("  " +& describe(r))
+check: reachability ~is [Pass()]
+
+def clamp = check_clamp_activation(shop.the_rule_set)
+println("No discount is more than the price it is taken off:")
+for (r in clamp): println("  " +& describe(r))
+check: clamp ~is [Pass()]

@@ -1,0 +1,482 @@
+#lang rhombus
+
+// The symbolic model of `price_cart` (semantics.rhm), as SMT-LIB text.
+//
+// The model has three views:
+//
+//   line_view            One line, the customer, and the rest of the cart
+//                        as an item count and a list-price cost. Exact
+//                        for carts of every length: a line rule depends
+//                        on the other lines only through the cart's
+//                        subtotal and item count, and some set of lines
+//                        has any given count and cost.
+//
+//   cart_view_abstract   The customer, a subtotal (any whole number of
+//                        cents), and an item count. An over-approximation
+//                        for carts of every length, so "unsat" here holds
+//                        for all carts. It can also model one real line
+//                        of the cart, which lets it prove more.
+//
+//   cart_view_exact(k)   A cart of at most k lines, each priced in full
+//                        (conditions, combiner, clamp, rounding). Exact
+//                        for those carts; it says nothing about longer
+//                        ones.
+//
+// The arithmetic is nonlinear (qty * unit_price is an integer times a
+// real), and the encoding does not linearize it.
+//
+// Each view asserts what the constructors in semantics.rhm enforce:
+// qty >= 1, unit_price >= 0, 0 <= percentage <= 100, and amount >= 0.
+
+import:
+  "semantics.rhm" open
+  lib("racket/base.rkt") as rkt
+
+export:
+  Universe universe_of name_of_index index_in
+  StageNames LineView CartView
+  line_view cart_view_abstract cart_view_exact
+  conj disj neg smt_real smt_int
+  rules_of
+
+
+// ----- SMT-LIB text -----
+
+fun join(parts :: List, sep :: String) :: String:
+  for values(acc = ""):
+    each i: 0..parts.length()
+    if i == 0 | parts[i] | acc +& sep +& parts[i]
+
+fun ap(op :: String, args :: List) :: String:
+  "(" +& op +& " " +& join(args, " ") +& ")"
+
+fun smt_int(n :: Int) :: String:
+  if n < 0 | "(- " +& (-n) +& ")" | to_string(n)
+
+// An exact rational as a Real term.
+fun smt_real(r) :: String:
+  let n = rkt.numerator(r)
+  let d = rkt.denominator(r)
+  let mag = if d == 1 | rkt.abs(n) +& ".0" | "(/ " +& rkt.abs(n) +& ".0 " +& d +& ".0)"
+  if n < 0 | "(- " +& mag +& ")" | mag
+
+fun conj(fs :: List) :: String:
+  cond
+  | fs.length() == 0: "true"
+  | fs.length() == 1: fs[0]
+  | ~else: ap("and", fs)
+
+fun disj(fs :: List) :: String:
+  cond
+  | fs.length() == 0: "false"
+  | fs.length() == 1: fs[0]
+  | ~else: ap("or", fs)
+
+fun neg(f :: String) :: String: "(not " +& f +& ")"
+
+fun sum(terms :: List, zero :: String) :: String:
+  cond
+  | terms.length() == 0: zero
+  | terms.length() == 1: terms[0]
+  | ~else: ap("+", terms)
+
+fun declare(name :: String, sort :: String) :: String:
+  "(declare-const " +& name +& " " +& sort +& ")"
+
+fun assert(f :: String) :: String: "(assert " +& f +& ")"
+
+// Declares `name` and asserts that it equals `term`.
+fun define(name :: String, sort :: String, term :: String) :: List:
+  [declare(name, sort), assert("(= " +& name +& " " +& term +& ")")]
+
+
+// ----- The string universe, derived from the rule set -----
+
+// `product` and `tier` are compared only with == and !=, and only
+// against string literals. So the truth of a comparison depends only on
+// which literal the field equals, if any. The literals in the rule set,
+// plus one more value that stands for every other string, cover all
+// cases. A string is encoded as its index in the list; the extra value
+// is the index one past the end.
+class Universe(products :: List, tiers :: List)
+
+fun add_unique(lst :: List, v) :: List:
+  if lst.contains(v) | lst | lst.add(v)
+
+fun string_field(o):
+  match o
+  | CondLineField("product"): #'product
+  | CondCustomerField("tier"): #'tier
+  | ~else: #false
+
+fun literal_strings(o) :: List:
+  match o
+  | CondLiteral(v):
+      if v is_a String | [v] | []
+  | ~else: []
+
+fun collect(c, u :: Universe) :: Universe:
+  match c
+  | CondCmp(_, lhs, rhs):
+      let vs = literal_strings(lhs) ++ literal_strings(rhs)
+      let kind = string_field(lhs) || string_field(rhs)
+      cond
+      | kind == #'product:
+          Universe(for values(acc = u.products):
+                     each v: vs
+                     add_unique(acc, v),
+                   u.tiers)
+      | kind == #'tier:
+          Universe(u.products,
+                   for values(acc = u.tiers):
+                     each v: vs
+                     add_unique(acc, v))
+      | ~else: u
+  | CondAnd(a, b): collect(b, collect(a, u))
+  | CondOr(a, b): collect(b, collect(a, u))
+  | CondNot(inner): collect(inner, u)
+  | ~else: u
+
+fun universe_of(rs :: RuleSet) :: Universe:
+  for values(u = Universe([], [])):
+    each r: rs.rules
+    collect(r.condition, u)
+
+// The string for an index. The extra value gets a name that no rule uses.
+fun name_of_index(named :: List, i :: Int, spare :: String) :: String:
+  cond
+  | i < named.length(): named[i]
+  | ~else:
+      for values(s = spare):
+        each _: 0..(named.length() + 1)
+        if named.contains(s) | s +& "_" | s
+
+
+// ----- Conditions -----
+
+// The SMT term for each field. A field that a view lacks (a line field
+// at cart scope) is #false; the Rule constructor rejects any rule that
+// would use it.
+class Fields(qty, unit_price, product, tier :: String, is_employee :: String,
+             subtotal :: String, item_count :: String)
+
+fun field_term(o, f :: Fields) :: String:
+  let t:
+    match o
+    | CondLineField("qty"): f.qty
+    | CondLineField("unit_price"): f.unit_price
+    | CondLineField("product"): f.product
+    | CondCustomerField("tier"): f.tier
+    | CondCustomerField("is_employee"): f.is_employee
+    | CondCartField("subtotal"): f.subtotal
+    | CondCartField("item_count"): f.item_count
+    | ~else: #false
+  t || error(~who: #'verifier, "internal: field not available in this view: " +& repr(o))
+
+fun literal_term(v, unit :: Symbol, u :: Universe) :: String:
+  match unit
+  | #'count: smt_int(v)
+  | #'money: smt_real(v)
+  | #'boolean:
+      if v | "true" | "false"
+  | #'product: to_string(index_in(u.products, v))
+  | #'tier: to_string(index_in(u.tiers, v))
+
+fun index_in(named :: List, v) :: Int:
+  for values(found = named.length()):
+    each i: 0..named.length()
+    if named[i] == v && found == named.length() | i | found
+
+fun operand_term(o, unit :: Symbol, f :: Fields, u :: Universe) :: String:
+  match o
+  | CondLiteral(v): literal_term(v, unit, u)
+  | ~else: field_term(o, f)
+
+fun cmp_smt(op :: String, lhs, rhs, f :: Fields, u :: Universe) :: String:
+  let ul = unit_of(lhs)
+  let unit = if ul == #'none | unit_of(rhs) | ul
+  let l = operand_term(lhs, unit, f, u)
+  let r = operand_term(rhs, unit, f, u)
+  match op
+  | "==": ap("=", [l, r])
+  | "!=": neg(ap("=", [l, r]))
+  | ~else: ap(op, [l, r])
+
+fun cond_smt(c, f :: Fields, u :: Universe) :: String:
+  match c
+  | CondLit(b):
+      if b | "true" | "false"
+  | CondCustomerField("is_employee"): f.is_employee
+  | CondCmp(op, lhs, rhs): cmp_smt(op, lhs, rhs, f, u)
+  | CondAnd(a, b): ap("and", [cond_smt(a, f, u), cond_smt(b, f, u)])
+  | CondOr(a, b): ap("or", [cond_smt(a, f, u), cond_smt(b, f, u)])
+  | CondNot(inner): neg(cond_smt(inner, f, u))
+  | ~else: error(~who: #'verifier, "internal: not a condition: " +& repr(c))
+
+
+// ----- One scope's work on one line, or on the cart -----
+
+// The SMT names for one stage. For the j-th rule of the scope, in
+// rule-set order: `matches[j]` (its condition holds), `discounts[j]`
+// (the amount it would take off), and `applied[j]` (the combiner applies
+// it). `after` is the price before the clamp. `one_at_most` is the
+// formula "at most one rule matches", which only_one_applicable requires.
+class StageNames(matches :: List, discounts :: List, applied :: List,
+                 after :: String, one_at_most :: String)
+
+class Encoded(lines :: List, names :: StageNames)
+
+fun rules_of(rs :: RuleSet, scp :: Symbol) :: List:
+  rs.rules.filter(~keep: fun (r): r.scope == scp)
+
+fun discount_term(e, base :: String) :: String:
+  match e
+  | Percent(n):
+      if n == 0 | "0.0" | ap("*", [base, smt_real(n / 100)])
+  | Amount(m): smt_real(m)
+
+// Mirrors `combine` and `applied_indices` in semantics.rhm.
+fun applied_formula(j :: Int, n :: Int, combiner :: Symbol,
+                    m :: List, d :: List) :: String:
+  fun others(keep, mk):
+    for List:
+      each k: 0..n
+      keep_when keep(k)
+      mk(k)
+  match combiner
+  | #'only_one_applicable:
+      conj([m[j]] ++ others(fun (k): k != j, fun (k): neg(m[k])))
+  | #'first_applicable:
+      conj([m[j]] ++ others(fun (k): k < j, fun (k): neg(m[k])))
+  | #'highest_wins:
+      // the first rule whose discount is the largest
+      conj([m[j]]
+             ++ others(fun (k): k < j, fun (k): ap("=>", [m[k], ap("<", [d[k], d[j]])]))
+             ++ others(fun (k): k > j, fun (k): ap("=>", [m[k], ap("<=", [d[k], d[j]])])))
+  | #'all_apply_against_base:
+      m[j]
+
+fun stage_smt(pfx :: String, rules :: List, f :: Fields, base :: String,
+              combiner :: Symbol, u :: Universe) :: Encoded:
+  let n = rules.length()
+  let m = for List:
+            each j: 0..n
+            pfx +& "m" +& j
+  let d = for List:
+            each j: 0..n
+            pfx +& "d" +& j
+  let a = for List:
+            each j: 0..n
+            pfx +& "a" +& j
+  let after = pfx +& "after"
+  let per_rule = for values(acc :~ List = []):
+                   each j: 0..n
+                   acc ++ define(m[j], "Bool", cond_smt(rules[j].condition, f, u))
+                       ++ define(d[j], "Real", discount_term(rules[j].effect, base))
+  let appl = for values(acc :~ List = []):
+               each j: 0..n
+               acc ++ define(a[j], "Bool", applied_formula(j, n, combiner, m, d))
+  let taken = for List:
+                each j: 0..n
+                "(ite " +& a[j] +& " " +& d[j] +& " 0.0)"
+  let after_term = if n == 0 | base | ap("-", [base, sum(taken, "0.0")])
+  let pairs = for values(acc :~ List = []):
+                each j: 0..n
+                acc ++ (for List:
+                          each k: (j + 1)..n
+                          neg(ap("and", [m[j], m[k]])))
+  Encoded(per_rule ++ appl ++ define(after, "Real", after_term),
+          StageNames(m, d, a, after, conj(pairs)))
+
+
+// ----- The customer -----
+
+fun customer_smt(u :: Universe) :: List:
+  [declare("tier", "Int"), declare("emp", "Bool"),
+   assert(ap("and", ["(>= tier 0)", "(<= tier " +& u.tiers.length() +& ")"]))]
+
+def customer_vars = ["tier", "emp"]
+
+
+// ----- Line view -----
+
+// `vars` are the names whose values determine a cart: the focal line,
+// the customer, and the remainder. With `tidy`, money is in whole cents
+// and `size` is a term that is smaller for a smaller cart. Otherwise
+// `size` is "".
+class LineView(smt :: String, vars :: List, stage :: StageNames, size :: String)
+
+fun cents(name :: String) :: List:
+  [declare(name +& "_c", "Int"),
+   assert("(= " +& name +& " (/ (to_real " +& name +& "_c) 100.0))")]
+
+// Soft constraints, for a tidy view only, that favor small quantities
+// and round prices in a witness. They never exclude a witness.
+fun prefer(f :: String, weight :: Int) :: String:
+  "(assert-soft " +& f +& " :weight " +& weight +& ")"
+
+fun prefer_plain_line(q :: String, p :: String) :: List:
+  [prefer("(<= " +& q +& " 1)", 4), prefer("(<= " +& q +& " 3)", 2),
+   prefer("(<= " +& q +& " 10)", 2),
+   prefer("(> " +& p +& " 0.0)", 4), prefer("(>= " +& p +& " 1.0)", 2),
+   prefer("(<= " +& p +& " 100.0)", 2),
+   prefer("(= (mod " +& p +& "_c 100) 0)", 1), prefer("(= (mod " +& p +& "_c 50) 0)", 1),
+   prefer("(= (mod " +& p +& "_c 5) 0)", 1)]
+
+fun line_view(rs :: RuleSet, u :: Universe, ~tidy: tidy = #false) :: LineView:
+  let f = Fields("q", "p", "prod", "tier", "emp", "L", "N")
+  let decls:
+    customer_smt(u)
+      ++ [declare("prod", "Int"), declare("q", "Int"), declare("p", "Real"),
+          assert(ap("and", ["(>= prod 0)", "(<= prod " +& u.products.length() +& ")",
+                            "(>= q 1)", "(>= p 0.0)"])),
+          // the rest of the cart: its item count, and its list-price
+          // cost, which is 0 when the count is 0
+          declare("M", "Int"), declare("R", "Real"),
+          assert("(and (>= M 0) (>= R 0.0) (=> (= M 0) (= R 0.0)))")]
+      ++ define("base", "Real", "(* (to_real q) p)")
+      ++ define("L", "Real", "(+ base R)")
+      ++ define("N", "Int", "(+ q M)")
+      ++ (if tidy
+          | cents("p") ++ cents("R") ++ prefer_plain_line("q", "p")
+              ++ [prefer("(= M 0)", 8), prefer("(<= M 3)", 1),
+                  prefer("(= (mod R_c 100) 0)", 1), prefer("(not emp)", 1)]
+          | [])
+  let st = stage_smt("ln_", rules_of(rs, #'line), f, "base", rs.line_combiner, u)
+  LineView(join(decls ++ st.lines, "\n") +& "\n",
+           customer_vars ++ ["prod", "q", "p", "M", "R"],
+           st.names,
+           if tidy | "(+ (* 100 q) p_c (* 100 M) R_c)" | "")
+
+
+// ----- Cart views -----
+
+// `lines` is the number of lines the view prices in full (0 for the
+// abstract view). `vars` and `size` are as in LineView.
+class CartView(smt :: String, vars :: List, stage :: StageNames, lines :: Int,
+               size :: String)
+
+fun cart_stage_smt(rs :: RuleSet, u :: Universe) :: Encoded:
+  stage_smt("ct_", rules_of(rs, #'cart),
+            Fields(#false, #false, #false, "tier", "emp", "S", "N"),
+            "S", rs.cart_combiner, u)
+
+// A price clamped at zero and rounded half-up to whole cents:
+// `cl` = max(0, after), and `k` = floor(100*cl + 1/2), an integer.
+fun clamp_and_round(after :: String, cl :: String, k :: String) :: List:
+  define(cl, "Real", "(ite (< " +& after +& " 0.0) 0.0 " +& after +& ")")
+    ++ [declare(k, "Int"),
+        assert("(<= (to_real " +& k +& ") (+ (* 100.0 " +& cl +& ") 0.5))"),
+        assert("(< (+ (* 100.0 " +& cl +& ") 0.5) (+ (to_real " +& k +& ") 1.0))")]
+
+// One real line of the cart, for the abstract view. Let w be a line of a
+// non-empty cart with the largest discounted price. Then w's price is at
+// most the subtotal; if the subtotal is positive, so is w's price; and
+// if w is the only line, its price equals the subtotal. These hold of
+// every cart, so the view remains an over-approximation.
+fun abstract_line_smt(rs :: RuleSet, u :: Universe) :: List:
+  let f = Fields("wq", "wp", "wprod", "tier", "emp", "wL", "wN")
+  let st = stage_smt("w_", rules_of(rs, #'line), f, "wbase", rs.line_combiner, u)
+  let priceable = if rs.line_combiner == #'only_one_applicable | st.names.one_at_most | "true"
+  [declare("wprod", "Int"), declare("wq", "Int"), declare("wp", "Real"),
+   assert(ap("and", ["(>= wprod 0)", "(<= wprod " +& u.products.length() +& ")",
+                     "(>= wq 1)", "(>= wp 0.0)"])),
+   declare("wM", "Int"), declare("wR", "Real"),
+   assert("(and (>= wM 0) (>= wR 0.0) (=> (= wM 0) (= wR 0.0)))")]
+    ++ define("wbase", "Real", "(* (to_real wq) wp)")
+    ++ define("wL", "Real", "(+ wbase wR)")
+    ++ define("wN", "Int", "(+ wq wM)")
+    ++ st.lines
+    ++ clamp_and_round(st.names.after, "wcl", "wk")
+    ++ [assert(ap("=>", ["(>= N 1)",
+                         ap("and", ["(= wN N)", priceable, "(<= wk Sc)",
+                                    "(=> (> Sc 0) (>= wk 1))",
+                                    "(=> (= wM 0) (= Sc wk))"])]))]
+
+// With `with_line`, the view also models one real line of the cart (see
+// abstract_line_smt). That makes the query nonlinear, so the verifier
+// uses this form only when the plain one does not settle a question.
+fun cart_view_abstract(rs :: RuleSet, u :: Universe,
+                       ~with_line: with_line = #false) :: CartView:
+  let decls:
+    customer_smt(u)
+      ++ [declare("Sc", "Int"), declare("N", "Int"),
+          // the subtotal is a whole number of cents, and is 0 for an
+          // empty cart
+          assert("(and (>= Sc 0) (>= N 0) (=> (= N 0) (= Sc 0)))")]
+      ++ define("S", "Real", "(/ (to_real Sc) 100.0)")
+      ++ (if with_line | abstract_line_smt(rs, u) | [])
+  let st = cart_stage_smt(rs, u)
+  // `size` is the term to minimize when choosing a small state
+  CartView(join(decls ++ st.lines, "\n") +& "\n", customer_vars ++ ["Sc", "N"],
+           st.names, 0, "(+ Sc N)")
+
+// Line i of an exact cart: its own variables, its line-scope stage, the
+// clamp, and the rounding to cents.
+fun exact_line_smt(i :: Int, rs :: RuleSet, u :: Universe, tidy) :: List:
+  let s = to_string(i)
+  let f = Fields("q" +& s, "p" +& s, "prod" +& s, "tier", "emp", "L", "N")
+  let st = stage_smt("l" +& s +& "_", rules_of(rs, #'line), f, "base" +& s,
+                     rs.line_combiner, u)
+  let cl = "cl" +& s
+  let k = "k" +& s
+  st.lines
+    // under only_one_applicable, pricing fails on a line that two
+    // rules match, so no line of the cart may be one
+    ++ (if rs.line_combiner == #'only_one_applicable
+        | [assert(ap("=>", ["act" +& s, st.names.one_at_most]))]
+        | [])
+    ++ clamp_and_round(st.names.after, cl, k)
+
+fun cart_view_exact(rs :: RuleSet, u :: Universe, k :: PosInt,
+                    ~tidy: tidy = #false) :: CartView:
+  let idx = for List:
+              each i: 0..k
+              to_string(i)
+  // Lines are filled from the front: line i is present only if line
+  // i-1 is.
+  let line_decls = for values(acc :~ List = []):
+                     each i: 0..k
+                     let s = idx[i]
+                     acc ++ [declare("act" +& s, "Bool"), declare("prod" +& s, "Int"),
+                             declare("q" +& s, "Int"), declare("p" +& s, "Real"),
+                             assert(ap("and", ["(>= prod" +& s +& " 0)",
+                                               "(<= prod" +& s +& " " +& u.products.length() +& ")",
+                                               "(>= q" +& s +& " 1)", "(>= p" +& s +& " 0.0)"]))]
+                         ++ (if i > 0 | [assert("(=> act" +& s +& " act" +& idx[i - 1] +& ")")] | [])
+                         ++ define("base" +& s, "Real", "(* (to_real q" +& s +& ") p" +& s +& ")")
+                         ++ (if tidy
+                             | cents("p" +& s)
+                                 ++ (if k <= 5 | prefer_plain_line("q" +& s, "p" +& s) | [])
+                             | [])
+  let list_cost = for List:
+                    each s: idx
+                    "(ite act" +& s +& " base" +& s +& " 0.0)"
+  let counts = for List:
+                 each s: idx
+                 "(ite act" +& s +& " q" +& s +& " 0)"
+  let priced = for values(acc :~ List = []):
+                 each i: 0..k
+                 acc ++ exact_line_smt(i, rs, u, tidy)
+  let finals = for List:
+                 each s: idx
+                 "(ite act" +& s +& " k" +& s +& " 0)"
+  let st = cart_stage_smt(rs, u)
+  let all:
+    customer_smt(u)
+      ++ (if tidy | [prefer("(not emp)", 1)] | [])
+      ++ line_decls
+      ++ define("L", "Real", sum(list_cost, "0.0"))
+      ++ define("N", "Int", sum(counts, "0"))
+      ++ priced
+      ++ define("Sc", "Int", sum(finals, "0"))
+      ++ define("S", "Real", "(/ (to_real Sc) 100.0)")
+      ++ st.lines
+  let vars = for values(acc :~ List = customer_vars):
+               each s: idx
+               acc ++ ["act" +& s, "prod" +& s, "q" +& s, "p" +& s]
+  let sizes = for List:
+                each s: idx
+                "(ite act" +& s +& " (+ (* 100 q" +& s +& ") p" +& s +& "_c) 0)"
+  CartView(join(all, "\n") +& "\n", vars, st.names, k,
+           if tidy | sum(sizes, "0") | "")

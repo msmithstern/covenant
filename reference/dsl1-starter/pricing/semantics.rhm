@@ -1,0 +1,491 @@
+#lang rhombus
+import:
+  rhombus/meta open
+  lib("racket/base.rkt") as rkt
+
+// Semantics of the pricing DSL: the data definitions and the
+// interpreter (`price_cart`). All arithmetic is on exact rationals.
+//
+// The verifier (verifier.rhm) checks every finding against the functions
+// here before reporting it.
+
+export:
+  Line Customer Cart
+  Effect Percent Amount
+  Cond CondLit CondLineField CondCustomerField CondCartField CondLiteral CondCmp CondAnd CondOr CondNot
+  Rule RuleSet
+  PricedLine PricedCart
+  Stage
+  cart_subtotal item_count
+  eval_cond apply_effect discount_of combine applied_indices
+  matching_rules line_stage cart_stage cart_stage_of running_cart
+  round_money exact_decimal
+  unit_of
+  check_rule_cond
+  price_cart
+  COMBINERS
+
+
+// ----- Exact money -----
+
+// The exact value of a number as written. A decimal literal (`5.99`) is
+// read as a float. Printing a float gives the shortest decimal that
+// denotes it, which is the literal, and reading that text as an exact
+// number gives 599/100. Returns #false for anything other than a finite
+// real number.
+fun exact_decimal(x):
+  cond
+  | !(x is_a Real): #false
+  | rkt.#{exact?}(x): x
+  | ~else:
+      let r = rkt.#{string->number}(rkt.#{number->string}(x), 10,
+                                    #'#{number-or-false}, #'#{decimal-as-exact})
+      if r && rkt.#{exact?}(r) | r | #false
+
+fun to_money(who :: Symbol, what :: String, x):
+  let r = exact_decimal(x)
+  unless r && r >= 0
+  | error(~who: who, what +& " must be a non-negative amount of money, not " +& repr(x))
+  r
+
+fun literal_value(v):
+  cond
+  | (v is_a String) || (v is_a Boolean): v
+  | v is_a Real:
+      exact_decimal(v) || error(~who: #'CondLiteral, "not a finite number: " +& repr(v))
+  | ~else:
+      error(~who: #'CondLiteral,
+            "a literal is a number, a string, or a Boolean, not " +& repr(v))
+
+
+// ----- Data classes -----
+
+// The verifier's encoding assumes that a line has a quantity of at least
+// one and a non-negative unit price, and that an effect never raises a
+// price. The constructors enforce these.
+//
+// Money is stored exactly: `Line("book", 3, 5.99)` holds 599/100.
+class Line(product :: String, qty :: PosInt, unit_price):
+  constructor (product, qty, unit_price):
+    super(product, qty, to_money(#'Line, "unit_price", unit_price))
+
+class Customer(tier :: String, is_employee :: Boolean)
+class Cart(lines :: List.of(Line), customer :: Customer)
+
+class Effect():
+  nonfinal
+class Percent(n :: Int):
+  extends Effect
+  constructor (n):
+    unless (n is_a Int) && 0 <= n && n <= 100
+    | error(~who: #'Percent, "a percentage is a whole number from 0 through 100, not " +& repr(n))
+    super()(n)
+class Amount(m):
+  extends Effect
+  constructor (m):
+    super()(to_money(#'Amount, "the amount", m))
+
+class Cond():
+  nonfinal
+class CondLit(b :: Boolean):
+  extends Cond
+class CondLineField(name :: String):     // qty, unit_price, product
+  extends Cond
+class CondCustomerField(name :: String): // tier, is_employee
+  extends Cond
+class CondCartField(name :: String):     // subtotal, item_count
+  extends Cond
+class CondLiteral(v):
+  extends Cond
+  constructor (v):
+    super()(literal_value(v))
+class CondCmp(op :: String, lhs :: Cond, rhs :: Cond):
+  extends Cond
+class CondAnd(a :: Cond, b :: Cond):
+  extends Cond
+class CondOr(a :: Cond, b :: Cond):
+  extends Cond
+class CondNot(c :: Cond):
+  extends Cond
+
+def COMBINERS = [#'only_one_applicable, #'highest_wins,
+                 #'first_applicable, #'all_apply_against_base]
+
+// The constructor checks the rule, so every rule is checked, whether it
+// comes from the `rule` form or from a direct call: the scope is `line`
+// or `cart`, each comparison is between operands of the same unit, and a
+// cart-scope condition uses no line field. `name` is a Symbol (from the
+// `rule` form) or a String.
+class Rule(name, scope :: Symbol, condition :: Cond, effect :: Effect):
+  constructor (name, scope, condition, effect):
+    unless (name is_a Symbol) || (name is_a String)
+    | error(~who: #'Rule, "a rule's name is a symbol or a string, not " +& repr(name))
+    unless scope == #'line || scope == #'cart
+    | bad(name, "the scope is `line` or `cart`, not `" +& scope +& "`")
+    unless effect is_a Effect
+    | bad(name, "the effect is a Percent or an Amount, not " +& repr(effect))
+    walk_cond(name, scope, condition)
+    super(name, scope, condition, effect)
+
+// The constructor checks the rule set: a list of rules with distinct
+// names, and two combiners from COMBINERS.
+class RuleSet(rules :: List, line_combiner :: Symbol, cart_combiner :: Symbol):
+  constructor (rules, line_combiner, cart_combiner):
+    check_rule_set(rules, line_combiner, cart_combiner)
+    super(rules, line_combiner, cart_combiner)
+
+fun check_combiner(which :: String, c):
+  unless COMBINERS.contains(c)
+  | error(~who: #'rule_set,
+          "the " +& which +& " `" +& c +& "` is not a combiner; choose one of "
+            +& "only_one_applicable, highest_wins, first_applicable, all_apply_against_base")
+
+fun check_rule_set(rules, line_combiner, cart_combiner):
+  unless rules is_a List
+  | error(~who: #'rule_set, "rules must be a list of rules, not " +& repr(rules))
+  for:
+    each r: rules
+    unless r is_a Rule
+    | error(~who: #'rule_set, "every element of rules must be a rule; this is not: " +& repr(r))
+  for values(seen :~ List = []):
+    each r: rules
+    let n = to_string(r.name)
+    when seen.contains(n)
+    | error(~who: #'rule_set, "two rules are named " +& n +& "; findings name rules, so names must differ")
+    seen.add(n)
+  check_combiner("line_combiner", line_combiner)
+  check_combiner("cart_combiner", cart_combiner)
+
+class PricedLine(line :: Line, final_price)
+class PricedCart(priced_lines :: List, total)
+
+// The result of one scope on one line (or on the cart): the rules whose
+// conditions hold, in rule-set order; the rules whose effects the
+// combiner applies; the price before the effects; and the price after
+// them, before the clamp at $0.
+class Stage(matching :: List, applied :: List, base, unclamped)
+
+
+// ----- Derived cart fields -----
+
+fun cart_subtotal(cart :: Cart):
+  for values(sum = 0):
+    each line: cart.lines
+    sum + line.qty * line.unit_price
+
+fun item_count(cart :: Cart):
+  for values(sum = 0):
+    each line: cart.lines
+    sum + line.qty
+
+
+// ----- Condition evaluation -----
+
+// `line` is #false for a cart-scope condition. The Rule constructor
+// rejects a cart-scope condition that uses a line field.
+fun eval_cond(c, line, cart :: Cart):
+  match c
+  | CondLit(b): b
+  | CondLineField(name):
+      match name
+      | "qty": line.qty
+      | "unit_price": line.unit_price
+      | "product": line.product
+  | CondCustomerField(name):
+      match name
+      | "tier": cart.customer.tier
+      | "is_employee": cart.customer.is_employee
+  | CondCartField(name):
+      match name
+      | "subtotal": cart_subtotal(cart)
+      | "item_count": item_count(cart)
+  | CondLiteral(v): v
+  | CondCmp(op, lhs, rhs):
+      let l = eval_cond(lhs, line, cart)
+      let r = eval_cond(rhs, line, cart)
+      match op
+      | "==": l == r
+      | "!=": l != r
+      | "<": l < r
+      | "<=": l <= r
+      | ">": l > r
+      | ">=": l >= r
+  | CondAnd(a, b): eval_cond(a, line, cart) && eval_cond(b, line, cart)
+  | CondOr(a, b): eval_cond(a, line, cart) || eval_cond(b, line, cart)
+  | CondNot(inner): !eval_cond(inner, line, cart)
+
+
+// ----- Effect application -----
+
+// The price after applying effect `e` to `base`.
+fun apply_effect(e, base):
+  match e
+  | Percent(n): base * (100 - n) / 100
+  | Amount(m): base - m
+
+// The amount that effect `e` takes off `base`.
+fun discount_of(e, base):
+  match e
+  | Percent(n): base * n / 100
+  | Amount(m): m
+
+
+// ----- Combiner -----
+
+// The price after the combiner applies the effects of the matching rules
+// (in rule-set order) to `base`.
+fun combine(effects :: List, combiner :: Symbol, base):
+  cond
+  | effects.length() == 0: base
+  | combiner == #'only_one_applicable:
+      cond
+      | effects.length() == 1: apply_effect(effects[0], base)
+      | ~else: error("combine: only_one_applicable: multiple effects matched at runtime")
+  | combiner == #'first_applicable:
+      apply_effect(effects[0], base)
+  | combiner == #'highest_wins:
+      let best = for values(acc = effects[0]):
+                   each e: effects
+                   if discount_of(e, base) > discount_of(acc, base)
+                   | e
+                   | acc
+      apply_effect(best, base)
+  | combiner == #'all_apply_against_base:
+      let total_discount = for values(acc = 0):
+                             each e: effects
+                             acc + discount_of(e, base)
+      base - total_discount
+  | ~else: error("combine: unknown combiner: " +& combiner)
+
+
+// The positions in `effects` of the effects the combiner applies. This
+// must agree with `combine`.
+fun applied_indices(effects :: List, combiner :: Symbol, base) :: List:
+  let n = effects.length()
+  cond
+  | n == 0: []
+  | combiner == #'only_one_applicable:
+      cond
+      | n == 1: [0]
+      | ~else: error("applied_indices: only_one_applicable: multiple effects matched at runtime")
+  | combiner == #'first_applicable: [0]
+  | combiner == #'highest_wins:
+      let best = for values(best = 0):
+                   each i: 0..n
+                   if discount_of(effects[i], base) > discount_of(effects[best], base)
+                   | i
+                   | best
+      [best]
+  | combiner == #'all_apply_against_base:
+      for List:
+        each i: 0..n
+        i
+  | ~else: error("applied_indices: unknown combiner: " +& combiner)
+
+
+// ----- Top-level: price a cart -----
+
+// Line rules run first. On each line, the combiner applies them to the
+// line's list price (qty * unit_price), and the result is clamped at $0
+// and rounded to the cent. Cart rules then run on the sum of the
+// discounted lines, so `subtotal` in a cart rule is that sum, not the
+// list-price total. The result is clamped and rounded again.
+
+// The rules of one scope whose conditions hold, in rule-set order.
+// `line` is #false at cart scope.
+fun matching_rules(rs :: RuleSet, scp :: Symbol, line, cart :: Cart) :: List:
+  for List:
+    each rule: rs.rules
+    keep_when rule.scope == scp && eval_cond(rule.condition, line, cart)
+    rule
+
+fun names_of(rules :: List) :: String:
+  for values(acc = ""):
+    each r: rules
+    if acc == "" | to_string(r.name) | acc +& ", " +& r.name
+
+fun stage(matching :: List, combiner :: Symbol, base, what :: String) :: Stage:
+  when combiner == #'only_one_applicable && matching.length() > 1
+  | error(~who: #'price_cart,
+          "only_one_applicable: more than one rule applies to " +& what +& ": "
+            +& names_of(matching))
+  let effects = matching.map(fun (r): r.effect)
+  let applied = applied_indices(effects, combiner, base).map(fun (i): matching[i])
+  Stage(matching, applied, base, combine(effects, combiner, base))
+
+// A line rule's base is the line's list price, qty * unit_price. So a
+// line-scope Amount comes off the line, not off each unit. Each line is
+// clamped at $0 separately, so a negative line cannot offset the others.
+fun line_stage(rs :: RuleSet, cart :: Cart, line :: Line) :: Stage:
+  stage(matching_rules(rs, #'line, line, cart), rs.line_combiner,
+        line.qty * line.unit_price,
+        "a line of " +& line.qty +& " x " +& line.product)
+
+fun price_one_line(rs :: RuleSet, cart :: Cart, line :: Line):
+  let after = line_stage(rs, cart, line).unclamped
+  PricedLine(line, if after < 0 | 0 | after)
+
+// ----- Unit checking -----
+//
+// Each field has a unit: count, money, product, tier, or Boolean. A
+// comparison must be between operands of the same unit. The Rule
+// constructor checks every condition.
+
+fun unit_of(o):
+  match o
+  | CondLineField("qty"): #'count
+  | CondLineField("unit_price"): #'money
+  | CondLineField("product"): #'product
+  | CondCustomerField("tier"): #'tier
+  | CondCustomerField("is_employee"): #'boolean
+  | CondCartField("subtotal"): #'money
+  | CondCartField("item_count"): #'count
+  | ~else: #'none
+
+fun describe(o):
+  match o
+  | CondLineField(n): "a line's " +& n
+  | CondCustomerField(n): "the customer's " +& n
+  | CondCartField(n): "the cart's " +& n
+  | CondLiteral(v): "the literal " +& v
+  | ~else: "that operand"
+
+fun is_field(o):
+  (o is_a CondLineField) || (o is_a CondCustomerField) || (o is_a CondCartField)
+
+// Can the literal `v` have unit `u`?
+fun literal_fits(u, v):
+  match u
+  | #'count: v is_a Int
+  | #'money: v is_a Number
+  | #'product: v is_a String
+  | #'tier: v is_a String
+  | #'boolean: v is_a Boolean
+  | ~else: #false
+
+fun unit_name(u):
+  match u
+  | #'count: "a count"
+  | #'money: "an amount of money"
+  | #'product: "a product name"
+  | #'tier: "a tier name"
+  | #'boolean: "a Boolean"
+  | ~else: "nothing"
+
+fun is_ordered(u):
+  (u == #'count) || (u == #'money)
+
+fun bad(rname, msg):
+  error("rule " +& rname +& ": " +& msg)
+
+fun check_operand(rname, o):
+  when is_field(o) && unit_of(o) == #'none
+  | bad(rname, describe(o) +& " is not a field of this language")
+  when o is_a CondCmp
+  | bad(rname, "a comparison cannot be an operand of another comparison")
+  unless is_field(o) || (o is_a CondLiteral)
+  | bad(rname, "each side of a comparison is a field or a literal")
+
+def OPS = ["==", "!=", "<", "<=", ">", ">="]
+
+fun check_cmp(rname, op, lhs, rhs):
+  unless OPS.contains(op)
+  | bad(rname, "`" +& op +& "` is not a comparison; use one of ==, !=, <, <=, >, >=")
+  check_operand(rname, lhs)
+  check_operand(rname, rhs)
+  let lf = is_field(lhs)
+  let rf = is_field(rhs)
+  cond
+  | lf && rf:
+      let ul = unit_of(lhs)
+      let ur = unit_of(rhs)
+      when ul != ur
+      | bad(rname, "comparing " +& describe(lhs) +& ", which is " +& unit_name(ul)
+                     +& ", with " +& describe(rhs) +& ", which is " +& unit_name(ur))
+      when !is_ordered(ul) && (op != "==") && (op != "!=")
+      | bad(rname, unit_name(ul) +& " can only be compared with == or !=, not " +& op)
+  | lf || rf:
+      let f = if lf | lhs | rhs
+      let l = if lf | rhs | lhs
+      let u = unit_of(f)
+      match l
+      | CondLiteral(v):
+          when !literal_fits(u, v)
+          | bad(rname, describe(f) +& " is " +& unit_name(u)
+                         +& ", so it cannot be compared with the literal " +& v)
+          when !is_ordered(u) && (op != "==") && (op != "!=")
+          | bad(rname, unit_name(u) +& " can only be compared with == or !=, not " +& op)
+      | ~else: #void
+  | ~else:
+      bad(rname, "a comparison needs a field on at least one side")
+
+// A cart-scope condition is evaluated with no line, so it cannot use a
+// line field.
+fun check_scope(rname, scp, o):
+  when scp == #'cart && (o is_a CondLineField)
+  | bad(rname, describe(o) +& " is not available to a cart-scope rule, "
+                 +& "which applies to the whole cart and not to a line; "
+                 +& "use the cart's subtotal or item_count")
+
+fun walk_cond(rname, scp, c):
+  match c
+  | CondCmp(op, lhs, rhs):
+      check_scope(rname, scp, lhs)
+      check_scope(rname, scp, rhs)
+      check_cmp(rname, op, lhs, rhs)
+  | CondAnd(a, b): walk_cond(rname, scp, a); walk_cond(rname, scp, b)
+  | CondOr(a, b): walk_cond(rname, scp, a); walk_cond(rname, scp, b)
+  | CondNot(inner): walk_cond(rname, scp, inner)
+  | CondLit(_b): #void
+  | CondCustomerField("is_employee"): #void
+  | ~else:
+      cond
+      | is_field(c): bad(rname, describe(c) +& " is not a condition on its own")
+      | ~else: bad(rname, "unrecognised condition")
+
+// Returns the condition unchanged, or raises an error.
+fun check_rule_cond(rname, c, ~scope: scp = #'line):
+  walk_cond(rname, scp, c)
+  c
+
+
+// Rounds half-up to whole cents. This is the only rounding. It applies
+// to each line's final price and to the cart's final total; all other
+// arithmetic is exact.
+fun round_money(x):
+  let scaled = x * 100
+  let fl = math.floor(scaled)
+  let r = if scaled - fl >= 1/2 | fl + 1 | fl
+  r / 100
+
+fun price_lines(rs :: RuleSet, cart :: Cart) :: List:
+  for List:
+    each line: cart.lines
+    let pl = price_one_line(rs, cart, line)
+    PricedLine(pl.line, round_money(pl.final_price))
+
+// The cart that cart-scope rules see: the same lines and customer, with
+// each line's unit price changed so that the line costs its discounted,
+// rounded price. Its subtotal is the sum of the discounted lines, and
+// its item count is unchanged.
+fun synth_cart(priced_lines :: List, customer :: Customer) :: Cart:
+  Cart(for List:
+         each pl: priced_lines
+         Line(pl.line.product, pl.line.qty, pl.final_price / pl.line.qty),
+       customer)
+
+fun running_cart(rs :: RuleSet, cart :: Cart) :: Cart:
+  synth_cart(price_lines(rs, cart), cart.customer)
+
+fun cart_stage_of(rs :: RuleSet, synth :: Cart) :: Stage:
+  stage(matching_rules(rs, #'cart, #false, synth), rs.cart_combiner,
+        cart_subtotal(synth), "the cart")
+
+fun cart_stage(rs :: RuleSet, cart :: Cart) :: Stage:
+  cart_stage_of(rs, running_cart(rs, cart))
+
+fun price_cart(rs :: RuleSet, cart :: Cart):
+  let priced_lines = price_lines(rs, cart)
+  let after = cart_stage_of(rs, synth_cart(priced_lines, cart.customer)).unclamped
+  let clamped = if after < 0 | 0 | after
+  PricedCart(priced_lines, round_money(clamped))

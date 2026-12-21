@@ -6,5 +6,6 @@ compiled/
 \#*
 .\#*
 docs/private/
-docs/private/
-docs/private/
+lean/.lake/
+private/
+.env

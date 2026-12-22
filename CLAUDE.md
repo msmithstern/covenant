@@ -157,6 +157,12 @@ Static errors print as `file:line:col: message` with no Racket stack trace.
 ## Build order
 Each stage: plan → user approval → implement with tests → **user verifies** → commit.
 
+**Tests and who writes them.**
+- Before each stage is implemented, the user writes its key tests, including their **expected outputs** (e.g. which rule fails, at which path). Put them in place as given; never change an expected output without asking the user. Wait for these tests before implementing the stage.
+- The agent then adds more tests (edge cases). List every new test with its expected result in the stage report, so the user can review each expectation, not just that it passes.
+- If a user-written test seems wrong, say so and ask; don't "fix" it.
+- The user runs the full suite himself before approving the stage.
+
 | # | Stage | Est. days | Verification (user) |
 |---|---|---|---|
 | 0 | JSON reader: exact numbers, line:col for every value, clear errors on malformed input | 0.5 | Unit tests: `12.34` is exact; bad JSON reports the right position |

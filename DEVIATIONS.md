@@ -15,6 +15,12 @@ A contract's version reads as one token (`contract Order v1:`, `migrate Order v1
 **Contract bodies are `fields:` and `rules:` blocks, not `MUST CONTAIN {…}` followed by rules.**
 Covenant is parsed as Shrubbery, where `:` plus indentation is the natural way to write a body, and comma-separated lists must be inside brackets. A parse test (2026-12-21) confirmed the block form. Structure keywords are lowercase; rule keywords stay uppercase, keeping the SQL flavor the proposal describes.
 
+**Nested fields are an indented block, not `list { … }`.**
+The proposal writes `items: list { sku: string, price: int }`. Covenant puts `list:` or `object:` on its own line with the fields indented under it, so nested fields look the same as top-level ones and braces are only used for sets of values. `list(T)` was added for lists of simple values, such as `list(string)`.
+
+**A rule split over several lines needs `\`.**
+The proposal's examples continue a rule on the next line with no marker. Shrubbery rejects that, and `\` at the end of a line is its way to continue.
+
 **`p IS NOT NULL` replaces `MUST NOT NULL p`.**
 `IS NOT NULL` is a plain boolean expression usable anywhere (inside `IF`, after `AND`), and it is sugar for `NOT (p IS NULL)`, so the core language has one nullness check.
 
@@ -33,11 +39,10 @@ The proposal only had nullability. A field can now be present or absent independ
 The proposal didn't say. Real consumers usually ignore extra fields, so open is the default; `closed` is available when strictness matters.
 
 **Strict typing of null/missing fields.**
-Using a field that may be null or missing is a type error unless a guard (`IS NOT NULL`, `IS PRESENT`) narrows it: inside `IF … THEN`, to the right of `AND`, or in a `FOR EACH` body. This is flow-sensitive (occurrence) typing.
+Using a field that may be null or missing is a type error unless a guard (`IS NOT NULL`, `IS PRESENT`) narrows it: inside `IF … THEN`, to the right of `AND`, in a `FOR EACH` body, or in a `SUM` whose `WHERE` has the guard. This is flow-sensitive (occurrence) typing.
 
-**Added types and operations: `decimal(n)`, `duration`, `timestamp ± duration`, `timestamp(assume "<offset>")`.**
+**Added types: `decimal(n)`, `timestamp(assume "<offset>")`.**
 - `decimal(n)` expresses currency precision.
-- Durations express rules like "delivered within 7 days".
 - `assume` handles timestamps that arrive without a zone, using a fixed offset only.
 
 **Decimals are exact; the proposal's "floats" are dropped.**

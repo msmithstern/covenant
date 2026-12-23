@@ -43,7 +43,9 @@ covenant/        the language, installed as package "covenant" (--link)
   json.rkt       JSON reader: exact numbers, line:col for every value (stage 0)
 tests/
   spec/          tests written by the user (the agent never edits these)
-    json/ok/ json/error/ positions.txt   stage 0 (see tests/spec/json/README.md)
+    json/ok/ json/error/ positions.txt   stage 0 (see tests/spec/README.md)
+    programs/ok/      NAME.rhm + NAME.expected: the desugared core, compared as Racket values
+    programs/error/   NAME.rhm + NAME.expected-error: the exact message
   json/          the agent's JSON tests, same layout as spec/json/
   unit/          unit tests (raco test)
   programs/pass/ fail/ runfail/   with .expected / .expected-error / .expected-warnings
@@ -59,7 +61,7 @@ reference/       course materials; reference/tally/ is READ ONLY
 **Reuse from Tally.** `covenant/z3.rkt`, `errors.rkt`, `main.rkt`, the tools, the Makefile and the test runner were copied from Tally (github.com/msmithstern/tally) and renamed. `reference/tally/` holds Tally files to *read* for patterns (see its README): splitting `||` into cases for Z3, retrying `unknown` with other seeds, replaying models through the interpreter, skipping Z3 in DrRacket's background expansion. Tally's semantics do not apply to Covenant.
 
 ## Syntax
-A file is `#lang covenant`, parsed as Shrubbery (checked 2026-12-21: every form below parses). Keywords: lowercase for structure, UPPERCASE inside rules. Comma-separated lists must be inside `{}` or `()`.
+A file is `#lang covenant`, parsed as Shrubbery (the examples in this section were run through the Shrubbery parser on 2026-12-22). Keywords: lowercase for structure, UPPERCASE inside rules. Comma-separated lists must be inside `{}` or `()`. Braces are only for sets of values: `enum {…}`, `IN {…}`, `EXACTLY ONE OF {…}`, `remove {…}`.
 
 ```
 #lang covenant
@@ -67,7 +69,7 @@ A file is `#lang covenant`, parsed as Shrubbery (checked 2026-12-21: every form 
 closed contract Payment v1:
   fields:
     id: string
-    status: enum("authorized", "captured", "refunded", "failed")
+    status: enum {"authorized", "captured", "refunded", "failed"}
     amount_captured: int
     fee: int
     net: int
@@ -78,8 +80,8 @@ closed contract Payment v1:
     bank_account: object?
   rules:
     fee + net == amount_captured
-    refund_time: IF status == "refunded" THEN refunded_at IS NOT NULL AND captured_at IS NOT NULL
-                                             AND refunded_at >= captured_at
+    refund_time: IF status == "refunded" THEN refunded_at IS NOT NULL AND captured_at IS NOT NULL \
+                 AND refunded_at >= captured_at
     id MATCHES "pay_.*"
     EXACTLY ONE OF {card, bank_account}
 
@@ -90,18 +92,38 @@ migrate Order v1 -> v2:
 connect Vendor.Order v3 -> Billing.Order v1
 ```
 
-- **Contracts:** `[closed] contract Name vN:` with a `fields:` block and a `rules:` block. Versions are `v1`, `v2`, ... (one identifier; the parser reads the number).
+- **Contracts:** `[closed] contract Name vN:` with a `fields:` block and an optional `rules:` block. Versions are `v1`, `v2`, ... (one identifier; the parser reads the number).
 - **Fields:** `name: T` (present, not null); `name: T?` (present, may be null); `optional name: T` (may be absent); `optional name: T?` (may be absent or null).
-- **Rules:** one per line, optionally named: `name: rule`. A named rule is a single identifier directly followed by a block. Names appear in error messages.
+- **Nested fields:** the type goes on its own line under the field name, with its fields indented below it. This is the only way to write them.
+  ```
+  items:
+    list:
+      sku: string
+      price: int
+  optional card:
+    object?:
+      brand: string
+  tags: list(string)
+  ```
+  `list:` with fields under it is shorthand for a list of objects, so the core has one list form. Plain `object` and `list` are allowed for contents that are not described.
+- **Rules:** one per line, optionally named: `name: rule`. A long rule is split by ending the line with `\`. A named rule is a single identifier directly followed by a block. Names appear in error messages.
 - **Migrations:** `migrate Name vN -> vM:` followed by a block of `field = expr` lines and `remove {…}`.
 - **Connections:** `connect Producer vN -> Consumer vM`.
 
+**Shrubbery traps** (found by parse tests, 2026-12-22):
+- `items: list:` with the fields on the next lines is an error ("empty block not allowed"), because a block must be indented further than the word before its `:`. Put `list:` on its own line. The reader should catch this and show the correct layout.
+- For the same reason, `qty: FOR EACH item IN items:` cannot have its body on the next line. Put the body on the same line, or `FOR EACH` on its own line under `qty:`.
+- A rule cannot continue on the next line without `\`, even if the line ends or starts with `AND`.
+- Backslashes in strings are doubled: `MATCHES "\\d+"`. `"\d+"` is a read error, which the reader should turn into a hint. Shrubbery accepts `"\b"` as a backspace character, so Covenant rejects a backspace in a `MATCHES` pattern itself.
+- `fee -5` reads as `fee` followed by the literal `-5`. The parser treats it as subtraction, like `fee - 5`.
+- Number literals are read as floats. The original text is in the syntax property `raw`; exact values must come from there.
+- Shrubbery and Racket count columns from 0; Covenant reports them from 1.
+
 ## Types
-`int`, `decimal`, `decimal(n)` (at most n digits after the point), `string`, `bool`, `timestamp`, `timestamp(assume "-05:00")`, `duration`, `enum(...)`, `object`, `list`, and `T?`.
+`int`, `decimal`, `decimal(n)` (at most n digits after the point), `string`, `bool`, `timestamp`, `timestamp(assume "-05:00")`, `enum {…}`, `object`, `list`, `list(T)`, and `T?`.
 - `int` may be used where `decimal` is expected, not the reverse.
-- Decimals are **exact** at runtime (never floats) and map to Z3 `Real`.
+- Decimals are **exact** at runtime (never floats) and map to Z3 `Real`. Decimal literals in rules are read from their original text, never from the float.
 - Timestamps are ISO 8601 and must carry a zone (`Z` or `±hh:mm`); they are stored as UTC instants. `timestamp(assume "<offset>")` accepts zoneless values and applies that fixed offset. Only fixed offsets; no named zones.
-- Durations are literals like `7 days` or `2 hours`, stored as seconds (no months or years).
 
 ## JSON payloads
 Decided 2026-12-22 (stage 0).
@@ -115,16 +137,19 @@ Decided 2026-12-22 (stage 0).
 ## Rules language
 Notation: `p` field path, `x` bound name, `l` list, `e` expression, `c` constraint.
 - **Field paths:** `field`, `obj.field`; inside `FOR EACH` / `SUM`, `x.field`.
-- **Arithmetic:** `+ - *`, including field × field (nonlinear: Z3 may return unknown; report it honestly). `timestamp ± duration`.
-- **Comparisons:** `== != < <= > >=`. Chains (`a <= b <= c`) mean `a <= b AND b <= c`.
+- **Arithmetic:** `+ - *`, including field × field (nonlinear: Z3 may return unknown; report it honestly). Numbers only. `-` before a field is not allowed (`-5` is).
+- **Literals:** numbers, strings, `true` and `false`. Booleans are written `true` / `false` everywhere a user sees them (source, errors, warnings, counterexamples); `#t` / `#f` appear only in the core notation.
+- **Comparisons:** `== != < <= > >=`. Ordering is only for numbers and timestamps. Objects and lists cannot be compared. Chains (`a <= b <= c`) mean `a <= b AND b <= c`.
 - **Booleans:** `AND OR NOT`.
+- **Precedence:** arithmetic, comparisons, `NOT`, `AND`, `OR`, tightest first. `IF` covers everything after it and needs parentheses inside a larger expression.
 - **Aggregates:** `SUM(x IN l WHERE c: e)` (the `WHERE c` is optional), `COUNT(l)`.
-- **Constraint forms:** relations (boolean expressions); `IF c THEN c`; `p IS NULL`; `p IS MISSING`; `p IN {…}`; `p MATCHES "regex"`; `EXACTLY ONE OF {…}`; `FOR EACH x IN l: c` (nestable).
+- **Constraint forms:** relations (boolean expressions); `IF c THEN c`; `p IS NULL`; `p IS MISSING`; `p IN {…}`; `p MATCHES "regex"`; `EXACTLY ONE OF {…}`; `FOR EACH x IN l: c` (nestable; several indented constraints are joined with `AND`). `EXACTLY ONE OF` counts the fields that are present and not null. A bound name cannot reuse a field's name.
 
 **Core vs sugar.** The parser desugars immediately; everything after it (type checker, validator, Z3 encoding, Lean model) sees only the core.
 - `p IS NOT NULL` → `NOT (p IS NULL)`
 - `p IS PRESENT` → `NOT (p IS MISSING)`
 - comparison chains → `AND` of comparisons
+- `list:` with fields → a list of objects with those fields
 
 ## Semantics
 - **Open vs closed:** contracts are open by default (extra fields are allowed and ignored). A `closed` contract rejects fields it does not list.
@@ -132,9 +157,12 @@ Notation: `p` field path, `x` bound name, `l` list, `e` expression, `c` constrai
 - **Strict typing of null/missing.** Using a field that may be null or missing is a type error unless guarded. Guards narrow the type:
   - inside `THEN` of `IF p IS NOT NULL THEN …` (and `IS PRESENT`);
   - to the right of `AND`: `p IS NOT NULL AND p > 3`;
-  - inside a `FOR EACH` body after a guard on the element.
-  These are the only narrowing positions.
-- **Regex:** a documented subset (literals, `.`, character classes, `* + ?`, `{m,n}`, `|`, groups), matched against the whole string. No backreferences or lookaround. Each regex is translated to both a Racket regexp and a Z3 regex term; the two must agree (test this).
+  - inside a `FOR EACH` body after a guard on the element;
+  - in the `e` of `SUM(x IN l WHERE c: e)`, from guards in `c`.
+  These are the only narrowing positions. A condition with several guards joined by `AND` narrows all of them; `OR` narrows nothing.
+- **Pointless checks are errors.** `IS NULL` on a field that can never be null, and `IS MISSING` on one that can never be missing, are type errors. This goes by the declared type, so repeating a guard is not an error.
+- **`optional x: T?`** needs `x IS PRESENT` before even `x IS NULL`.
+- **Regex:** a documented subset (literals, `.`, character classes, `* + ?`, `{m,n}`, `|`, groups), matched against the whole string. No backreferences, lookaround or word boundaries. Each regex is translated to both a Racket regexp and a Z3 regex term; the two must agree (test this).
 - **Lists:** `FOR EACH` whose body mentions only its own element is verified for lists of any length. Aggregates, nested quantifiers that relate elements, and anything else relating list elements are verified only up to a bound N (default 5, configurable). Every report states the bound it used.
 
 ## Checks by notion of time
@@ -165,7 +193,208 @@ From the approved proposal's Errors section. There are three notions of time; ea
 
 Z3 `unknown` (after retrying other seeds) or a timeout is reported as "could not be decided", never as passed.
 
-Static errors print as `file:line:col: message` with no Racket stack trace.
+Static errors print as `FILE:LINE:COL: message`, with lines and columns from 1 and no Racket stack trace. The first error is reported and checking stops, like the JSON reader.
+
+## Core notation
+Approved 2026-12-23. What the parser produces, printed as Racket data. The `.expected` files in `programs/ok/` use it. `Payment` above becomes:
+
+```racket
+(program
+ (contract Payment 1 closed
+  (fields
+   (field id required string)
+   (field status required (enum "authorized" "captured" "refunded" "failed"))
+   (field amount_captured required int)
+   (field fee required int)
+   (field net required int)
+   (field captured_at required (nullable timestamp))
+   (field refunded_at required (nullable timestamp))
+   (field note optional string)
+   (field card required (nullable object))
+   (field bank_account required (nullable object)))
+  (rules
+   (rule #f (== (+ (path fee) (path net)) (path amount_captured)))
+   (rule refund_time
+    (if (== (path status) "refunded")
+        (and (and (not (is-null (path refunded_at)))
+                  (not (is-null (path captured_at))))
+             (>= (path refunded_at) (path captured_at)))))
+   (rule #f (matches (path id) "pay_.*"))
+   (rule #f (exactly-one (path card) (path bank_account))))))
+```
+
+- Contracts, fields and rules stay in file order. `#f` in place of a name means an unnamed rule. A contract is `closed` or `open`.
+- `and`, `or`, `+`, `-`, `*` take two arguments, grouped from the left. `a <= b <= c` becomes `(and (<= a b) (<= b c))`.
+
+| Covenant | Core |
+|---|---|
+| `box.w` | `(path box w)` |
+| `decimal(2)`, `timestamp(assume "-05:00")` | `(decimal 2)`, `(timestamp "-05:00")` |
+| `object:` / `list:` with fields | `(object (field …) …)` / `(list (object (field …) …))` |
+| `list(string)`, plain `list`, plain `object` | `(list string)`, `list`, `object` |
+| `12.340`, `true`, `false` | `617/50`, `#t`, `#f` |
+| `n IN {1, 2}` | `(in (path n) 1 2)` |
+| `o IS PRESENT` | `(not (is-missing (path o)))` |
+| `FOR EACH x IN items: c` | `(for-each x (path items) c)` |
+| `SUM(x IN items WHERE c: e)` | `(sum x (path items) c e)`; `c` is `#t` without `WHERE` |
+| `COUNT(items)` | `(count (path items))` |
+
+## Stage 1 errors
+Approved 2026-12-23. Every message follows `FILE:LINE:COL: `. In the tables `⏎` is a line break.
+
+- **Position:** a missing word points just after the previous token; anything else points at the start of the smallest wrong expression.
+- Expressions are quoted as written, with line breaks and extra spaces collapsed.
+- Names are looked up before null and missing checks. A path is checked from the left, and "may be missing" is reported before "may be null".
+- Other Shrubbery errors are passed through in the same format, with Shrubbery's own wording.
+
+**Declarations.** `migrate` is an error until stage 4, `connect` until stage 5.
+
+| Program from line 2 | At | Message |
+|---|---|---|
+| `contarct T v1:⏎  fields:⏎    n: int` | 2:1 | `` expected `contract`, `migrate` or `connect` `` |
+| `migrate T v1 -> v2:⏎  remove {a}` | 2:1 | `` `migrate` is not supported yet `` |
+| `contract T 1:⏎  fields:⏎    n: int` | 2:12 | `` expected a version such as `v1` `` |
+| `contract T v1:⏎  rules:⏎    1 == 1` | 2:1 | `` contract `T` v1 has no `fields:` block `` |
+| `contract T v1:⏎  feilds:⏎    n: int` | 3:3 | `` expected `fields:` or `rules:` `` |
+| `contract T v1:⏎  fields:⏎    n: int⏎  fields:⏎    m: int` | 5:3 | `` duplicate `fields:` block (first at 3:3) `` |
+| `contract T v1:⏎  fields:⏎    n: int⏎contract T v1:⏎  fields:⏎    n: int` | 5:1 | `` duplicate contract `T` v1 (first at 2:1) `` |
+
+**Fields.** The field starts at 4:5, after `#lang covenant`, `contract T v1:` and `fields:`.
+
+| Field | At | Message |
+|---|---|---|
+| `items: list:⏎  sku: string` | 4:12 | the layout error below |
+| `n: int⏎n: string` | 5:5 | `` duplicate field `n` (first at 4:5) `` |
+| `IN: int` | 4:5 | `` `IN` is a keyword and cannot be a name `` |
+| `n: str` | 4:8 | `` unknown type `str` `` |
+| `n: decimal(1.5)` | 4:16 | `` `decimal` needs a whole number of digits `` |
+| `t: timestamp(assume "EST")` | 4:25 | `` `"EST"` is not an offset such as `"-05:00"` `` |
+| `e: enum("a", "b")` | 4:8 | `` enum values go in braces: `enum {…}` `` |
+| `e: enum {}` | 4:8 | `` enum has no values `` |
+| `e: enum {"a", 1}` | 4:19 | `` enum values must be strings, got `1` `` |
+| `e: enum {"a", "a"}` | 4:19 | `` duplicate enum value `"a"` `` |
+| `items: list {sku: string}` | 4:12 | `` nested fields go on their own lines under `list:` `` |
+| `n: int string` | 4:12 | `` unexpected `string` `` |
+
+The layout error is the only message with several lines. It uses the real field name, and `object:`, `?` or `optional` where written:
+
+```
+FILE:4:12: `list:` must be on its own line, with its fields indented below it:
+  items:
+    list:
+      ...
+```
+
+**Rules.** The first two tables use this contract, so the rule starts at 23:5:
+
+```
+#lang covenant
+contract T v1:
+  fields:
+    n: int
+    m: int?
+    optional o: int
+    s: string
+    b: bool
+    t: timestamp
+    u: timestamp
+    e: enum {"a", "b"}
+    raw: object
+    bare: list
+    tags: list(string)
+    box:
+      object:
+        w: int
+    items:
+      list:
+        price: int
+        note: string?
+  rules:
+    <rule>
+```
+
+| Rule | At | Message |
+|---|---|---|
+| `n == 1⏎  AND b` | 24:7 | `` unexpected `AND`; to continue a rule, end the previous line with `\` `` |
+| `n == 1⏎AND b` | 24:5 | `` unexpected `AND`; to continue a rule, end the previous line with `\` `` |
+| `IF n > 0` | 23:13 | `` expected `THEN` `` |
+| `n ==` | 23:9 | `` expected an expression `` |
+| `n > 0 and b` | 23:11 | `` unexpected `and` `` |
+| `n = 1` | 23:7 | `` unexpected `=`; use `==` to compare `` |
+| `n > -m` | 23:10 | `` expected a number after `-` `` |
+| `SUM(x in items: x.price) == 1` | 23:10 | `` expected `IN` `` |
+| `EXACTLY ONE OF {n, 1}` | 23:24 | `` expected a field, got `1` `` |
+| `r: n > 0⏎r: n > 1` | 24:5 | `` duplicate rule name `r` (first at 23:5) `` |
+| `m == null` | 23:10 | `` unexpected `null`; use `m IS NULL` `` |
+| `m != null` | 23:10 | `` unexpected `null`; use `m IS NOT NULL` `` |
+| `s MATCHES "["` | 23:15 | `` invalid pattern: `[` is never closed `` |
+| `s MATCHES "(?=a)"` | 23:15 | `` invalid pattern: `(?` is not supported `` |
+| `s MATCHES "\bcat"` | 23:15 | `` invalid pattern: `\b` is a backspace character; word boundaries are not supported `` |
+| `s MATCHES "\d+"` | 23:15 | `` unknown escape `\d` in a string; write `\\d` `` |
+
+| Rule | At | Message |
+|---|---|---|
+| `foo > 1` | 23:5 | `` unknown field `foo` `` |
+| `box.foo > 1` | 23:9 | `` unknown field `foo` in `box` `` |
+| `raw.x > 1` | 23:9 | `` unknown field `x`: `raw` does not declare its fields `` |
+| `n.x > 1` | 23:7 | `` unknown field `x`: `n` is int, not object `` |
+| `FOR EACH x IN bare: x > 1` | 23:19 | `` `bare` does not declare the type of its elements `` |
+| `FOR EACH n IN items: n.price > 0` | 23:14 | `` `n` is already the name of a field `` |
+| `n + 1` | 23:5 | `` `n + 1` is int, but a rule must be bool `` |
+| `t == s` | 23:5 | `` `t == s`: cannot compare timestamp with string `` |
+| `raw == box` | 23:5 | `` `raw == box`: cannot compare objects `` |
+| `tags == bare` | 23:5 | `` `tags == bare`: cannot compare lists `` |
+| `s < "b"` | 23:5 | `` `s < "b"`: string has no order `` |
+| `e == "c"` | 23:10 | `` `"c"` is not a value of `e` `` |
+| `s + 1 == 2` | 23:5 | `` `s + 1`: cannot apply `+` to string and int `` |
+| `t + 5 > u` | 23:5 | `` `t + 5`: cannot apply `+` to timestamp and int `` |
+| `n AND b` | 23:5 | `` `n` is int, but `AND` needs bool `` |
+| `IF n THEN b` | 23:8 | `` `n` is int, but `IF` needs bool `` |
+| `IF b THEN n` | 23:15 | `` `n` is int, but `THEN` needs bool `` |
+| `n IN {1, "a"}` | 23:14 | `` `"a"` is string, but `n` is int `` |
+| `n MATCHES "a"` | 23:5 | `` `n` is int, but `MATCHES` needs string `` |
+| `FOR EACH x IN n: x > 1` | 23:19 | `` `n` is int, but `FOR EACH` needs list `` |
+| `SUM(x IN n: x) > 1` | 23:14 | `` `n` is int, but `SUM` needs list `` |
+| `COUNT(n) > 1` | 23:11 | `` `n` is int, but `COUNT` needs list `` |
+| `SUM(x IN tags: x) > 1` | 23:20 | `` `x` is string, but `SUM` needs a number `` |
+| `m > 3` | 23:5 | `` `m` may be null; check `m IS NOT NULL` first `` |
+| `m > 3 AND m IS NOT NULL` | 23:5 | `` `m` may be null; check `m IS NOT NULL` first `` |
+| `m IS NOT NULL OR m > 3` | 23:22 | `` `m` may be null; check `m IS NOT NULL` first `` |
+| `FOR EACH x IN items: x.note == "a"` | 23:26 | `` `x.note` may be null; check `x.note IS NOT NULL` first `` |
+| `o > 3` | 23:5 | `` `o` may be missing; check `o IS PRESENT` first `` |
+| `n IS NULL` | 23:5 | `` `n` can never be null `` |
+| `n IS MISSING` | 23:5 | `` `n` can never be missing `` |
+
+**Rules on nullable and optional objects and lists.** These use a second contract, so the rule starts at 14:5:
+
+```
+#lang covenant
+contract T v1:
+  fields:
+    card:
+      object?:
+        last4: string
+    optional addr:
+      object:
+        city: string
+    tags: list(string)?
+    optional codes: list(int)
+    blob: object?
+  rules:
+    <rule>
+```
+
+| Rule | At | Message |
+|---|---|---|
+| `card.last4 == "a"` | 14:5 | `` `card` may be null; check `card IS NOT NULL` first `` |
+| `addr.city == "a"` | 14:5 | `` `addr` may be missing; check `addr IS PRESENT` first `` |
+| `blob.x == "a"` | 14:10 | `` unknown field `x`: `blob` does not declare its fields `` |
+| `FOR EACH x IN tags: x == "a"` | 14:19 | `` `tags` may be null; check `tags IS NOT NULL` first `` |
+| `FOR EACH x IN codes: x > 1` | 14:19 | `` `codes` may be missing; check `codes IS PRESENT` first `` |
+| `SUM(x IN tags: 1) > 1` | 14:14 | `` `tags` may be null; check `tags IS NOT NULL` first `` |
+| `SUM(x IN codes: x) > 1` | 14:14 | `` `codes` may be missing; check `codes IS PRESENT` first `` |
+| `COUNT(tags) > 1` | 14:11 | `` `tags` may be null; check `tags IS NOT NULL` first `` |
+| `COUNT(codes) > 1` | 14:11 | `` `codes` may be missing; check `codes IS PRESENT` first `` |
 
 ## Build order
 Each stage: plan → user approval → implement with tests → **user verifies** → commit.
@@ -219,17 +448,17 @@ The README is user-facing prose, and the professor is allergic to AI-written pro
 
 ## Open questions (decide with the user before the stage that needs them)
 - **Migrations:** are fields a migration does not mention copied unchanged? (Stage 4.) Exact syntax for building objects and lists, `MAP(x IN l: e)` and `IF c THEN e ELSE e`.
-- **Nested structure:** syntax for `object` and `list` field types with their own fields (e.g. `items: list:` plus an indented block?). Needs a parse test. (Stage 1.)
-- **`enum(...)` vs `enum {…}`:** the parse test used parentheses. (Stage 1.)
-- **Durations in payloads:** how a `duration` field appears in JSON, if at all. (Stage 1.)
+- **Durations:** a `duration` type, literals like `7 days` and `timestamp ± duration` were left out; add them if the collected constraints need them.
+- **`closed` and nested objects:** does `closed` apply to nested objects? (Stage 2.)
+- **JSON keys that aren't identifiers**, like `"content-type"`: how are they named? (Before the user collects real API constraints.)
 - **Imports:** syntax for referring to contracts in other files. (Stage 5.)
-- **Whether `SUM(x IN l WHERE c: e)` parses as written** inside parentheses. (Stage 1.)
 
 ## Known deviations to log in DEVIATIONS.md
 - `==` for equality (the proposal uses `=`).
 - Versions written `v1` (the proposal uses `VERSION 1`); contract bodies are `fields:` / `rules:` blocks rather than `MUST CONTAIN {…}`.
 - `p IS NOT NULL` replaces `MUST NOT NULL p`; added `IS MISSING` / `IS PRESENT`, `optional`, `closed`.
-- Added `decimal(n)`, `duration`, `timestamp ± duration`, `timestamp(assume …)`, `SUM … WHERE`, `COUNT`.
+- Nested fields are an indented block under `list:` / `object:` (the proposal uses `list { … }`); a rule split over lines needs `\`.
+- Added `decimal(n)`, `list(T)`, `timestamp(assume …)`, `SUM … WHERE`, `COUNT`.
 - Patterns use full-string regex via `MATCHES "…"` (the proposal's examples used `LIKE`).
 - Added a static error for a closed consumer connected to an open producer.
 - Z3 `unknown` and timeouts are reported as "could not be decided" (the proposal doesn't cover them).

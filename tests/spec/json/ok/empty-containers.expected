@@ -1,0 +1,4 @@
+(object
+  ("a" (object))
+  ("b" (list))
+  ("c" (list (list))))

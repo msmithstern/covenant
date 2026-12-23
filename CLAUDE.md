@@ -41,6 +41,8 @@ covenant/        the language, installed as package "covenant" (--link)
   z3.rkt         Z3 subprocess, SMT-LIB strings, exact model values (from Tally)
   errors.rkt     static_error / run_error / data_error / warn (from Tally)
 tests/
+  spec/          tests written by the user (the agent never edits these)
+    json/ok/ json/error/ positions.txt   stage 0 (see tests/spec/json/README.md)
   unit/          unit tests (raco test)
   programs/pass/ fail/ runfail/   with .expected / .expected-error / .expected-warnings
   fixtures/      payloads, fake z3 scripts
@@ -158,7 +160,8 @@ Static errors print as `file:line:col: message` with no Racket stack trace.
 Each stage: plan → user approval → implement with tests → **user verifies** → commit.
 
 **Tests and who writes them.**
-- Before each stage is implemented, the user writes its key tests, including their **expected outputs** (e.g. which rule fails, at which path). Put them in place as given; never change an expected output without asking the user. Wait for these tests before implementing the stage.
+- Before each stage is implemented, the user writes its key tests, including their **expected outputs** (e.g. which rule fails, at which path), in **`tests/spec/`**. Wait for these tests before implementing the stage.
+- **`tests/spec/` belongs to the user. Read it, run it, but never create, edit, rename or delete anything in it.** Agent-written tests go elsewhere in `tests/` (same formats; e.g. `tests/json/` next to `tests/spec/json/`). The test runner runs both.
 - The agent then adds more tests (edge cases). List every new test with its expected result in the stage report, so the user can review each expectation, not just that it passes.
 - If a user-written test seems wrong, say so and ask; don't "fix" it.
 - The user runs the full suite himself before approving the stage.

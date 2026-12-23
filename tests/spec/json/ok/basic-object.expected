@@ -1,0 +1,7 @@
+(object
+  ("id"    (string "order_1"))
+  ("total" (number 627/50))
+  ("paid"  (bool #t))
+  ("note"  null)
+  ("items" (list (object ("sku" (string "mystring"))
+                         ("qty" (number 5))))))

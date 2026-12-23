@@ -1,0 +1,5 @@
+{
+  "list_objects": [{ "sku": "mystring", "qty": 5 }, { "sku": "mystring", "qty": 5 }],
+  "list_mixed_types" :  [true, false, "hello world", 6],
+  "list_nested": [ [true, false, "hello world", 6] , [true, false, "hello world", 6] ] 
+}

@@ -1,0 +1,6 @@
+(object
+  ("list_objects" (list (object ("sku" (string "mystring")) ("qty" (number 5)))
+                        (object ("sku" (string "mystring")) ("qty" (number 5)))))
+  ("list_mixed_types" (list (bool #t) (bool #f) (string "hello world") (number 6)))
+  ("list_nested" (list (list (bool #t) (bool #f) (string "hello world") (number 6))
+                       (list (bool #t) (bool #f) (string "hello world") (number 6)))))

@@ -1,0 +1,7 @@
+{
+    "id" : "order_1",
+    "total" : 12.54,
+    "paid" : true,
+    "note" : null,
+    "items" : [ { "sku" : "mystring", "qty" : 5}]
+}

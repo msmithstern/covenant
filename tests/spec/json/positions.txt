@@ -1,0 +1,9 @@
+# Position tests: one per line.
+#   <file in ok/>  <path>  <line>:<col>
+# <path> uses dots for keys and [n] for list indexes; the position is where
+# the value starts (lines and columns count from 1).
+# Example:
+#   nested-list.json  items[0].qty  6:34
+
+nested-list.json  list_objects[1].sku  2:62
+nested-list.json  list_nested[1][2]    4:68

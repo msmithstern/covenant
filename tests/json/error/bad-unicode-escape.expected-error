@@ -1,0 +1,1 @@
+bad-unicode-escape.json:1:3: \u needs four hex digits

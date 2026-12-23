@@ -1,0 +1,1 @@
+(object ("имя" (string "Иван")) ("城市" (string "北京")) ("escaped" (string "И京")))

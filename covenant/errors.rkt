@@ -4,8 +4,8 @@
 ;;
 ;; Copied from Tally (tally/errors.rkt) with names changed; Tally's
 ;; warning-export functions (warn_record, recorded_warnings) removed.
-;; TODO: `data_error` reports file:line, which fits CSV; Covenant's
-;; payload errors should point at a path in the tree (items[1].price).
+;; `data_error` gained a column. TODO (stage 2): rule violations should
+;; also name a path in the payload (items[1].price).
 ;;
 ;;   (static_error message stx)
 ;;
@@ -27,7 +27,8 @@
 ;; At run time (when a program loads its data):
 ;;
 ;;   (run_error message stx)        an error at a place in the program
-;;   (data_error file line message) an error at a line of a data file
+;;   (data_error file line col message)
+;;                                  an error at a place in a data file
 ;;   (warn where message)           prints "warning: where: message" to stderr
 ;;
 
@@ -65,8 +66,8 @@
 
 (define (run_error message stx) (covenant-error message stx))
 
-(define (data_error file line message)
-  (raise (exn:fail:user (string->immutable-string (format "~a:~a: ~a" file line message))
+(define (data_error file line col message)
+  (raise (exn:fail:user (string->immutable-string (format "~a:~a:~a: ~a" file line col message))
                         (current-continuation-marks))))
 
 (define (warn where message)

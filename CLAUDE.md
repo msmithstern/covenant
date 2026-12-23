@@ -40,9 +40,11 @@ covenant/        the language, installed as package "covenant" (--link)
   info.rkt main.rkt (reader + #%module-begin; currently a stub)
   z3.rkt         Z3 subprocess, SMT-LIB strings, exact model values (from Tally)
   errors.rkt     static_error / run_error / data_error / warn (from Tally)
+  json.rkt       JSON reader: exact numbers, line:col for every value (stage 0)
 tests/
   spec/          tests written by the user (the agent never edits these)
     json/ok/ json/error/ positions.txt   stage 0 (see tests/spec/json/README.md)
+  json/          the agent's JSON tests, same layout as spec/json/
   unit/          unit tests (raco test)
   programs/pass/ fail/ runfail/   with .expected / .expected-error / .expected-warnings
   fixtures/      payloads, fake z3 scripts
@@ -100,6 +102,15 @@ connect Vendor.Order v3 -> Billing.Order v1
 - Decimals are **exact** at runtime (never floats) and map to Z3 `Real`.
 - Timestamps are ISO 8601 and must carry a zone (`Z` or `±hh:mm`); they are stored as UTC instants. `timestamp(assume "<offset>")` accepts zoneless values and applies that fixed offset. Only fixed offsets; no named zones.
 - Durations are literals like `7 days` or `2 hours`, stored as seconds (no months or years).
+
+## JSON payloads
+Decided 2026-12-22 (stage 0).
+- **Numbers** keep their exact value and their original text. All semantics use the value only: `12.340` satisfies `decimal(2)` and `5.0` is an `int`. The text is for error messages.
+- **Exponents** beyond ±1000 are an error (`1e1000000000` would need a billion digits). Digits written out are not limited.
+- **Duplicate keys** in one object are an error, reported at the second occurrence, naming the first. Keys are compared after decoding escapes.
+- **Positions** count lines and columns from 1. A column is one character (a tab is one column); LF, CRLF and a lone CR end a line.
+- **Where errors point:** a missing `,` or `:` just after the previous token; an unclosed bracket or string where it opens (the innermost); a trailing comma at the comma; anything else at the offending token.
+- Any JSON value may be the top level. Unpaired surrogate escapes and invalid UTF-8 are errors; a leading byte-order mark is ignored.
 
 ## Rules language
 Notation: `p` field path, `x` bound name, `l` list, `e` expression, `c` constraint.

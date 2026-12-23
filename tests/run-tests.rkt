@@ -17,6 +17,16 @@
 ;;                                 its error output must contain every
 ;;                                 non-empty line of X.expected-error
 ;;
+;;   tests/spec/json/ (the user's) and tests/json/ (the agent's), alike:
+;;     ok/X.json      must read as the tree in X.expected, compared as
+;;                    Racket values
+;;     error/X.json   must be rejected with exactly the message in
+;;                    X.expected-error (one newline at its end is ignored)
+;;     positions.txt  "FILE PATH LINE:COL" lines: where the value at PATH
+;;                    in ok/FILE starts. `#` starts a comment line; the
+;;                    path `.` is the whole document
+;;   A missing expectation, a malformed line or an empty folder fails.
+;;
 ;; A program X.rhm may have an X.env file of NAME=VALUE lines, set while
 ;; compiling and running it; `$TESTS` in a value is this directory (used
 ;; to point COVENANT_Z3 at a fake z3 in tests/fixtures).
@@ -31,7 +41,8 @@
 ;; Each program runs in its own process. Exits 1 if anything failed.
 
 (require racket/system racket/port racket/string racket/list racket/file
-         racket/runtime-path racket/path)
+         racket/runtime-path racket/path
+         covenant/json)
 
 (define-runtime-path here ".")
 
@@ -186,6 +197,117 @@
         (fail! name (format "warnings lack:\n~a\nstderr was:\n~a"
                             (string-join (missing-lines warnings-file err) "\n") err))]
        [else (pass! name)])]))
+
+;; ----- the JSON reader -----
+
+;; Calls (check tree) if f reads, or (reject message) if it is rejected.
+;; Any other exception is a bug in the reader.
+(define (read-json f check reject)
+  (define-values (kind result)
+    (with-handlers ([exn:fail:user? (lambda (e) (values 'rejected (exn-message e)))]
+                    [exn:fail? (lambda (e) (values 'crashed (exn-message e)))])
+      (define-values (_dir name _d?) (split-path f))
+      (values 'read (json_read_file f (path->string name)))))
+  (case kind
+    [(read) (check result)]
+    [(rejected) (reject result)]
+    [else (fail! (short f) (string-append "the reader crashed:\n" result))]))
+
+;; "a.b[1]" -> '("a" "b" 1), or #f if malformed.
+(define (parse-path text)
+  (cond
+    [(string=? text ".") '()]
+    [(regexp-match? #px"^(?:[^.\\[\\]]+|\\[[0-9]+\\])(?:\\.[^.\\[\\]]+|\\[[0-9]+\\])*$" text)
+     (for/list ([part (in-list (regexp-match* #px"[^.\\[\\]]+|\\[[0-9]+\\]" text))])
+       (define index (regexp-match #px"^\\[([0-9]+)\\]$" part))
+       (if index (string->number (cadr index)) part))]
+    [else #f]))
+
+;; The node at a path, or #f.
+(define (node-at tree path)
+  (cond
+    [(or (not tree) (null? path)) tree]
+    [(and (string? (car path)) (json-object? tree))
+     (define m (findf (lambda (m) (equal? (json-member-key m) (car path)))
+                      (json-object-members tree)))
+     (node-at (and m (json-member-value m)) (cdr path))]
+    [(and (integer? (car path)) (json-list? tree)
+          (< (car path) (length (json-list-items tree))))
+     (node-at (list-ref (json-list-items tree) (car path)) (cdr path))]
+    [else #f]))
+
+(define (check-json-ok f)
+  (define name (short f))
+  (define expected-file (with-ext f #".expected"))
+  (define expected
+    (and (file-exists? expected-file)
+         (with-handlers ([exn:fail:read? (lambda (_) '())])
+           (call-with-input-file expected-file (lambda (in) (port->list read in))))))
+  (cond
+    [(not expected) (fail! name (format "missing ~a" (short expected-file)))]
+    [(not (= (length expected) 1))
+     (fail! name (format "~a must hold exactly one tree" (short expected-file)))]
+    [else
+     (read-json f
+                (lambda (tree)
+                  (define got (json_to_datum tree))
+                  (if (equal? got (car expected))
+                      (pass! name)
+                      (fail! name (format "expected:\n~s\ngot:\n~s" (car expected) got))))
+                (lambda (message)
+                  (fail! name (string-append "should be accepted, but was rejected:\n" message))))]))
+
+(define (check-json-error f)
+  (define name (short f))
+  (define expected-file (with-ext f #".expected-error"))
+  (cond
+    [(not (file-exists? expected-file)) (fail! name (format "missing ~a" (short expected-file)))]
+    [else
+     (define expected (regexp-replace #rx"\r?\n$" (file->string expected-file) ""))
+     (read-json f
+                (lambda (tree)
+                  (fail! name (format "should be rejected, but was read as:\n~s"
+                                      (json_to_datum tree))))
+                (lambda (message)
+                  (if (string=? message expected)
+                      (pass! name)
+                      (fail! name (format "expected:\n~s\ngot:\n~s" expected message)))))]))
+
+(define (check-json-positions dir file)
+  (for ([line (in-list (file->lines file))]
+        [n (in-naturals 1)]
+        #:unless (regexp-match? #px"^\\s*(#|$)" line))
+    (define name (format "~a:~a" (short file) n))
+    (define m (regexp-match #px"^\\s*(\\S+)\\s+(\\S+)\\s+([0-9]+:[0-9]+)\\s*$" line))
+    (define path (and m (parse-path (caddr m))))
+    (define json (and m (build-path dir "ok" (cadr m))))
+    (cond
+      [(not path) (fail! name (format "expected `FILE PATH LINE:COL`, got: ~a" line))]
+      [(not (file-exists? json)) (fail! name (format "no such file: ~a" (short json)))]
+      [else
+       (read-json json
+                  (lambda (tree)
+                    (define node (node-at tree path))
+                    (define got
+                      (and node (format "~a:~a" (json-node-line node) (json-node-col node))))
+                    (cond
+                      [(not got) (fail! name (format "nothing at ~a" (caddr m)))]
+                      [(string=? got (cadddr m)) (pass! name)]
+                      [else (fail! name (format "~a: expected ~a, got ~a"
+                                                (caddr m) (cadddr m) got))]))
+                  (lambda (message) (fail! name (string-append "was rejected:\n" message))))])))
+
+(for ([dir (in-list '("spec/json" "json"))])
+  (for ([sub (in-list '("ok" "error"))]
+        [check (in-list (list check-json-ok check-json-error))])
+    (define where (format "~a/~a" dir sub))
+    (define files (files-in where #".json"))
+    (when (null? files) (fail! (string-append "tests/" where) "no .json files here"))
+    (for-each check files))
+  (define positions (build-path here dir "positions.txt"))
+  (if (file-exists? positions)
+      (check-json-positions (build-path here dir) positions)
+      (fail! (format "tests/~a/positions.txt" dir) "missing")))
 
 ;; ----- programs that must work -----
 (for ([f (in-list (files-in "programs/pass" #".rhm"))])

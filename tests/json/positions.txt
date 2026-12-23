@@ -1,0 +1,9 @@
+# Same format as ../spec/json/positions.txt; the path `.` is the whole document.
+
+unicode.json    é😀   1:8
+tabs-crlf.json  .     1:1
+tabs-crlf.json  a     2:7
+tabs-crlf.json  b     3:7
+tabs-crlf.json  b[0]  3:8
+other-alphabets.json  имя   1:9
+other-alphabets.json  城市  1:23

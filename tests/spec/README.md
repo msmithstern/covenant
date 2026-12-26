@@ -54,5 +54,32 @@ In the following table each test specifies "what it checks". This means each tes
 
 ---
 
-## Stage 1: Parser and type checker (`programs/`)
-<!-- written before stage 1 starts -->
+## Stage 1: Parser and type checker (`programs/stage1/`)
+
+**What it tests:** <!-- one sentence: what goes in, and what comes out -->
+This stage allows a contract to be written and specifies the desugared core that comes out of each contract. 
+
+**Core notation** (<!-- where it comes from, like you did for the tree -->):
+`(contract NAME VERSION open|closed (fields ...) (rules ...))`,
+`(field NAME required|optional TYPE)`, `(rule NAME C)` with `#f` for an unnamed
+rule, `(path a b)` for `a.b`. The full table is in `CLAUDE.md`.
+
+**Cases**
+
+<!-- one or two sentences on what "what it checks" means for ok and error tests -->
+
+| Test                     | What it checks |
+| ------------------------ | -------------- |
+| ok/guards                | a mix of all 3 types of null checking desugar to the right core               |
+| ok/null-check-forms      | `IS NOT NULL` and `NOT (IS NULL)` mean the same thing                |
+| error/unguarded-nullable | if a value can be null a contract with a rule using that value is rejected                |
+| error/guard-with-or      | a null check using or doesn't protect anything and is rejected               |
+| error/type-mismatch      | a field used as a type that it is not (ex. 5 < "string")               |
+| error/enum-mixed         | enums do not accept a mix of types               |
+| error/type-or            | fields must have only one type declared               |
+
+**Left to the agent** (reviewed by me): <!-- fill in from the agent's plan -->
+* One test per row of the error tables 
+* Valid programs for precedence, subtraction, decimals, nested fields and long rules
+* Guards that reach too far
+* Random edits to valid programs, to check that nothing crashes

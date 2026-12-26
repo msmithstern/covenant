@@ -245,6 +245,7 @@ Approved 2026-12-23. Every message follows `FILE:LINE:COL: `. In the tables `⏎
 - **Position:** a missing word points just after the previous token; anything else points at the start of the smallest wrong expression.
 - Expressions are quoted as written, with line breaks and extra spaces collapsed.
 - Names are looked up before null and missing checks. A path is checked from the left, and "may be missing" is reported before "may be null".
+- When the left side of an `OR` checks the same field that the right side uses unprotected, the null or missing error has a more specific message (see the `OR` rows below). This applies only when the check is itself one of the alternatives joined by `OR`, not part of a larger one such as `(m IS NOT NULL AND b)`. The position is still the unprotected use.
 - Other Shrubbery errors are passed through in the same format, with Shrubbery's own wording.
 
 **Declarations.** `migrate` is an error until stage 4, `connect` until stage 5.
@@ -359,9 +360,14 @@ contract T v1:
 | `SUM(x IN tags: x) > 1` | 23:20 | `` `x` is string, but `SUM` needs a number `` |
 | `m > 3` | 23:5 | `` `m` may be null; check `m IS NOT NULL` first `` |
 | `m > 3 AND m IS NOT NULL` | 23:5 | `` `m` may be null; check `m IS NOT NULL` first `` |
-| `m IS NOT NULL OR m > 3` | 23:22 | `` `m` may be null; check `m IS NOT NULL` first `` |
+| `m IS NOT NULL OR m > 3` | 23:22 | `` `m` may be null; a check joined with `OR` does not protect it, use `AND` `` |
+| `m IS NULL OR m > 3` | 23:18 | `` `m` may be null; write `IF m IS NOT NULL THEN …` instead `` |
+| `b OR m IS NULL OR m > 3` | 23:23 | `` `m` may be null; write `IF m IS NOT NULL THEN …` instead `` |
+| `(m IS NOT NULL AND b) OR m > 3` | 23:30 | `` `m` may be null; check `m IS NOT NULL` first `` |
 | `FOR EACH x IN items: x.note == "a"` | 23:26 | `` `x.note` may be null; check `x.note IS NOT NULL` first `` |
 | `o > 3` | 23:5 | `` `o` may be missing; check `o IS PRESENT` first `` |
+| `o IS PRESENT OR o > 3` | 23:21 | `` `o` may be missing; a check joined with `OR` does not protect it, use `AND` `` |
+| `o IS MISSING OR o > 3` | 23:21 | `` `o` may be missing; write `IF o IS PRESENT THEN …` instead `` |
 | `n IS NULL` | 23:5 | `` `n` can never be null `` |
 | `n IS MISSING` | 23:5 | `` `n` can never be missing `` |
 

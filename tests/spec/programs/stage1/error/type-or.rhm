@@ -1,0 +1,4 @@
+#lang covenant
+contract T v1:
+  fields:
+    time_of_death: timestamp OR int

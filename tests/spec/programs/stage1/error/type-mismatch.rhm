@@ -1,0 +1,8 @@
+#lang covenant
+contract T v1:
+  fields:
+    starts_at: timestamp
+    price: int
+    item: string
+  rules:
+    starts_at >= price OR item < starts_at

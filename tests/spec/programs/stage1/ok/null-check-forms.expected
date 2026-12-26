@@ -1,0 +1,7 @@
+(program
+ (contract T 1 open
+  (fields
+   (field total required (nullable int)))
+  (rules
+   (rule #f (not (is-null (path total))))
+   (rule #f (not (is-null (path total)))))))

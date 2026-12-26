@@ -1,0 +1,17 @@
+(program
+ (contract T 1 open
+  (fields
+   (field val required (nullable int))
+   (field my_list required (list (object (field other_val required (nullable int))))))
+  (rules
+   (rule #f (if (not (is-null (path val)))
+                (> (path val) 0)))
+   (rule #f (and (not (is-null (path val)))
+                 (> (path val) 0)))
+   (rule #f (for-each v (path my_list)
+              (if (not (is-null (path v other_val)))
+                  (> (path v other_val) 0))))
+   (rule #f (> (sum x (path my_list)
+                    (not (is-null (path x other_val)))
+                    (path x other_val))
+               0)))))

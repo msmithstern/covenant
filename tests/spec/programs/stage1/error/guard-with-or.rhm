@@ -1,0 +1,8 @@
+#lang covenant
+contract T v1:
+  fields:
+    id: string
+    purchase: bool?
+    total: int
+  rules:
+    IF (purchase IS NOT NULL) OR purchase THEN total >= 0

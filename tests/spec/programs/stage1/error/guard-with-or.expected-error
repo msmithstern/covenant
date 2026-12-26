@@ -1,0 +1,1 @@
+guard-with-or.rhm:8:8: `purchase` may be null; check only `purchase IS NOT NULL`

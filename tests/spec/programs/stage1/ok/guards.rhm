@@ -1,0 +1,12 @@
+#lang covenant
+contract T v1:
+  fields:
+    val: int? 
+    my_list:
+      list:
+        other_val: int? 
+  rules:
+    IF val IS NOT NULL THEN val > 0
+    (NOT (val IS NULL)) AND val > 0
+    FOR EACH v IN my_list: IF v.other_val IS NOT NULL THEN v.other_val > 0
+    SUM(x IN my_list WHERE x.other_val IS NOT NULL: x.other_val) > 0

@@ -1,0 +1,1 @@
+unguarded-nullable.rhm:8:8: `purchase` may be null; check `purchase IS NOT NULL` first

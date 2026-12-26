@@ -1,0 +1,1 @@
+enum-mixed.rhm:4:37: enum values must be strings, got `1`

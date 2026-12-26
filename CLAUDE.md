@@ -14,6 +14,8 @@ Covenant is a language for data contracts between services: what a payload must 
 - `reference/final-dsl-assignment.md`: the final-project handout (expectations are similar).
 
 ## Working rules for the agent
+- `core`, `parse`, `types` and `regex` are written in Rhombus, because the user has to explain them; the reader (`read.rkt`) and the infrastructure are in Racket.
+- **Stop and report** (what was tried, and the options) when: the same problem survives two different fixes; a Rhombus feature can't be confirmed from its docs, the reference code or a small experiment; passing would need a change to a test, an expected result, a message or the spec; the next step is a workaround (a special case for one test, a caught-and-ignored error, moving logic from Rhombus to Racket); or Rhombus and Racket values don't match up and a plain conversion in one place doesn't fix it.
 - Never run in auto mode. Propose a plan before each build stage and wait for approval.
 - Rhombus is niche: do not guess APIs. Check the Rhombus docs and the course examples (`reference/dsl1-starter/`, Liquid Shplait). If unsure, say so.
 - **Ask whenever a question comes up.** If the spec is ambiguous or silent, a design choice is needed, a result is surprising, or a test fails for a reason you can't explain: stop and ask. Never invent semantics or guess.
@@ -44,8 +46,9 @@ covenant/        the language, installed as package "covenant" (--link)
 tests/
   spec/          tests written by the user (the agent never edits these)
     json/ok/ json/error/ positions.txt   stage 0 (see tests/spec/README.md)
-    programs/ok/      NAME.rhm + NAME.expected: the desugared core, compared as Racket values
-    programs/error/   NAME.rhm + NAME.expected-error: the exact message
+    programs/stage1/  one folder per stage
+      ok/             NAME.rhm + NAME.expected: the desugared core, compared as Racket values
+      error/          NAME.rhm + NAME.expected-error: the exact message
   json/          the agent's JSON tests, same layout as spec/json/
   unit/          unit tests (raco test)
   programs/pass/ fail/ runfail/   with .expected / .expected-error / .expected-warnings
@@ -106,7 +109,8 @@ connect Vendor.Order v3 -> Billing.Order v1
   tags: list(string)
   ```
   `list:` with fields under it is shorthand for a list of objects, so the core has one list form. Plain `object` and `list` are allowed for contents that are not described.
-- **Rules:** one per line, optionally named: `name: rule`. A long rule is split by ending the line with `\`. A named rule is a single identifier directly followed by a block. Names appear in error messages.
+- **Rules:** one per line, optionally named: `name: rule`. Several rules indented under one name are joined with `AND`. A long rule is split by ending the line with `\`. A named rule is a single identifier directly followed by a block. Names appear in error messages.
+- **Keywords:** the uppercase words, and `true`, `false` and `null`, cannot be used as names.
 - **Migrations:** `migrate Name vN -> vM:` followed by a block of `field = expr` lines and `remove {…}`.
 - **Connections:** `connect Producer vN -> Consumer vM`.
 
@@ -121,7 +125,8 @@ connect Vendor.Order v3 -> Billing.Order v1
 
 ## Types
 `int`, `decimal`, `decimal(n)` (at most n digits after the point), `string`, `bool`, `timestamp`, `timestamp(assume "-05:00")`, `enum {…}`, `object`, `list`, `list(T)`, and `T?`.
-- `int` may be used where `decimal` is expected, not the reverse.
+- `int` may be used where `decimal` is expected, not the reverse. In rules, a literal such as `5.0` is an int, as in payloads, and ints and decimals can be compared (also in `IN`).
+- An enum can be used wherever a string can. A literal compared with an enum must be one of its values.
 - Decimals are **exact** at runtime (never floats) and map to Z3 `Real`. Decimal literals in rules are read from their original text, never from the float.
 - Timestamps are ISO 8601 and must carry a zone (`Z` or `±hh:mm`); they are stored as UTC instants. `timestamp(assume "<offset>")` accepts zoneless values and applies that fixed offset. Only fixed offsets; no named zones.
 
@@ -141,9 +146,9 @@ Notation: `p` field path, `x` bound name, `l` list, `e` expression, `c` constrai
 - **Literals:** numbers, strings, `true` and `false`. Booleans are written `true` / `false` everywhere a user sees them (source, errors, warnings, counterexamples); `#t` / `#f` appear only in the core notation.
 - **Comparisons:** `== != < <= > >=`. Ordering is only for numbers and timestamps. Objects and lists cannot be compared. Chains (`a <= b <= c`) mean `a <= b AND b <= c`.
 - **Booleans:** `AND OR NOT`.
-- **Precedence:** arithmetic, comparisons, `NOT`, `AND`, `OR`, tightest first. `IF` covers everything after it and needs parentheses inside a larger expression.
+- **Precedence:** arithmetic, comparisons, `NOT`, `AND`, `OR`, tightest first. `IF` and `FOR EACH` cover everything after them. They stand without parentheses only at the start of a rule, after `THEN` and in a `FOR EACH` body.
 - **Aggregates:** `SUM(x IN l WHERE c: e)` (the `WHERE c` is optional), `COUNT(l)`.
-- **Constraint forms:** relations (boolean expressions); `IF c THEN c`; `p IS NULL`; `p IS MISSING`; `p IN {…}`; `p MATCHES "regex"`; `EXACTLY ONE OF {…}`; `FOR EACH x IN l: c` (nestable; several indented constraints are joined with `AND`). `EXACTLY ONE OF` counts the fields that are present and not null. A bound name cannot reuse a field's name.
+- **Constraint forms:** relations (boolean expressions); `IF c THEN c`; `p IS NULL`; `p IS MISSING`; `p IN {…}`; `p MATCHES "regex"`; `EXACTLY ONE OF {…}`; `FOR EACH x IN l: c` (nestable; several indented constraints are joined with `AND`). `EXACTLY ONE OF` counts the fields that are present and not null. `EXACTLY ONE OF` accepts fields that can never be null; stage 3 catches rules that can never hold. A bound name cannot reuse the name of a top-level field or of an enclosing bound name.
 
 **Core vs sugar.** The parser desugars immediately; everything after it (type checker, validator, Z3 encoding, Lean model) sees only the core.
 - `p IS NOT NULL` → `NOT (p IS NULL)`
@@ -162,7 +167,7 @@ Notation: `p` field path, `x` bound name, `l` list, `e` expression, `c` constrai
   These are the only narrowing positions. A condition with several guards joined by `AND` narrows all of them; `OR` narrows nothing.
 - **Pointless checks are errors.** `IS NULL` on a field that can never be null, and `IS MISSING` on one that can never be missing, are type errors. This goes by the declared type, so repeating a guard is not an error.
 - **`optional x: T?`** needs `x IS PRESENT` before even `x IS NULL`.
-- **Regex:** a documented subset (literals, `.`, character classes, `* + ?`, `{m,n}`, `|`, groups), matched against the whole string. No backreferences, lookaround or word boundaries. Each regex is translated to both a Racket regexp and a Z3 regex term; the two must agree (test this).
+- **Regex:** a documented subset (literals, `.`, character classes, `* + ?`, `{m,n}`, `|`, groups), matched against the whole string, so `^` and `$` are not needed and not allowed. No backreferences, lookaround or word boundaries. Each regex is translated to both a Racket regexp and a Z3 regex term; the two must agree (test this).
 - **Lists:** `FOR EACH` whose body mentions only its own element is verified for lists of any length. Aggregates, nested quantifiers that relate elements, and anything else relating list elements are verified only up to a bound N (default 5, configurable). Every report states the bound it used.
 
 ## Checks by notion of time
@@ -196,7 +201,7 @@ Z3 `unknown` (after retrying other seeds) or a timeout is reported as "could not
 Static errors print as `FILE:LINE:COL: message`, with lines and columns from 1 and no Racket stack trace. The first error is reported and checking stops, like the JSON reader.
 
 ## Core notation
-Approved 2026-12-23. What the parser produces, printed as Racket data. The `.expected` files in `programs/ok/` use it. `Payment` above becomes:
+Approved 2026-12-23. What the parser produces, printed as Racket data. The `.expected` files in `programs/stage1/ok/` use it. `Payment` above becomes:
 
 ```racket
 (program
@@ -244,7 +249,7 @@ Approved 2026-12-23. Every message follows `FILE:LINE:COL: `. In the tables `⏎
 
 - **Position:** a missing word points just after the previous token; anything else points at the start of the smallest wrong expression.
 - Expressions are quoted as written, with line breaks and extra spaces collapsed.
-- Names are looked up before null and missing checks. A path is checked from the left, and "may be missing" is reported before "may be null".
+- **Which error is first:** syntax errors anywhere in the file come before name and type errors. Within a rule, name errors come before null and type errors. A path is checked from the left, and "may be missing" is reported before "may be null".
 - When the left side of an `OR` checks the same field that the right side uses unprotected, the null or missing error has a more specific message (see the `OR` rows below). This applies only when the check is itself one of the alternatives joined by `OR`, not part of a larger one such as `(m IS NOT NULL AND b)`. The position is still the unprotected use.
 - Other Shrubbery errors are passed through in the same format, with Shrubbery's own wording.
 
@@ -255,6 +260,7 @@ Approved 2026-12-23. Every message follows `FILE:LINE:COL: `. In the tables `⏎
 | `contarct T v1:⏎  fields:⏎    n: int` | 2:1 | `` expected `contract`, `migrate` or `connect` `` |
 | `migrate T v1 -> v2:⏎  remove {a}` | 2:1 | `` `migrate` is not supported yet `` |
 | `contract T 1:⏎  fields:⏎    n: int` | 2:12 | `` expected a version such as `v1` `` |
+| `contract T v1` | 2:14 | `` expected `:` `` |
 | `contract T v1:⏎  rules:⏎    1 == 1` | 2:1 | `` contract `T` v1 has no `fields:` block `` |
 | `contract T v1:⏎  feilds:⏎    n: int` | 3:3 | `` expected `fields:` or `rules:` `` |
 | `contract T v1:⏎  fields:⏎    n: int⏎  fields:⏎    m: int` | 5:3 | `` duplicate `fields:` block (first at 3:3) `` |
@@ -275,7 +281,10 @@ Approved 2026-12-23. Every message follows `FILE:LINE:COL: `. In the tables `⏎
 | `e: enum {"a", 1}` | 4:19 | `` enum values must be strings, got `1` `` |
 | `e: enum {"a", "a"}` | 4:19 | `` duplicate enum value `"a"` `` |
 | `items: list {sku: string}` | 4:12 | `` nested fields go on their own lines under `list:` `` |
+| `n int` | 4:6 | `` expected `:` `` |
+| `t: timestamp("x")` | 4:18 | `` expected `assume` `` |
 | `n: int string` | 4:12 | `` unexpected `string` `` |
+| `n: int OR string` | 4:12 | `` a field can have only one type `` |
 
 The layout error is the only message with several lines. It uses the real field name, and `object:`, `?` or `optional` where written:
 
@@ -328,8 +337,20 @@ contract T v1:
 | `r: n > 0⏎r: n > 1` | 24:5 | `` duplicate rule name `r` (first at 23:5) `` |
 | `m == null` | 23:10 | `` unexpected `null`; use `m IS NULL` `` |
 | `m != null` | 23:10 | `` unexpected `null`; use `m IS NOT NULL` `` |
+| `b AND IF n > 0 THEN b` | 23:11 | `` unexpected `IF`; put it in parentheses `` |
+| `n + 1 IS NULL` | 23:5 | `` expected a field, got `n + 1` `` |
+| `s IN {}` | 23:7 | `` `IN` has no values `` |
+| `n IN {m}` | 23:11 | `` `IN` values must be literals, got `m` `` |
 | `s MATCHES "["` | 23:15 | `` invalid pattern: `[` is never closed `` |
 | `s MATCHES "(?=a)"` | 23:15 | `` invalid pattern: `(?` is not supported `` |
+| `s MATCHES "^a"` | 23:15 | `` invalid pattern: remove `^`; patterns already match the whole value `` |
+| `s MATCHES "a$"` | 23:15 | `` invalid pattern: remove `$`; patterns already match the whole value `` |
+| `s MATCHES "a^b"` | 23:15 | `` invalid pattern: `^` is not supported `` |
+| `s MATCHES "a*?"` | 23:15 | `` invalid pattern: `*?` is not supported `` |
+| `s MATCHES "(a)\\1"` | 23:15 | `` invalid pattern: `\1` is not supported `` |
+| `s MATCHES "a)"` | 23:15 | `` invalid pattern: unmatched `)` `` |
+| `s MATCHES "*a"` | 23:15 | `` invalid pattern: nothing for `*` to repeat `` |
+| `s MATCHES "a{3,1}"` | 23:15 | `` invalid pattern: `{3,1}` has its limits reversed `` |
 | `s MATCHES "\bcat"` | 23:15 | `` invalid pattern: `\b` is a backspace character; word boundaries are not supported `` |
 | `s MATCHES "\d+"` | 23:15 | `` unknown escape `\d` in a string; write `\\d` `` |
 
@@ -341,6 +362,7 @@ contract T v1:
 | `n.x > 1` | 23:7 | `` unknown field `x`: `n` is int, not object `` |
 | `FOR EACH x IN bare: x > 1` | 23:19 | `` `bare` does not declare the type of its elements `` |
 | `FOR EACH n IN items: n.price > 0` | 23:14 | `` `n` is already the name of a field `` |
+| `FOR EACH x IN items: FOR EACH x IN tags: x == "a"` | 23:35 | `` `x` is already bound `` |
 | `n + 1` | 23:5 | `` `n + 1` is int, but a rule must be bool `` |
 | `t == s` | 23:5 | `` `t == s`: cannot compare timestamp with string `` |
 | `raw == box` | 23:5 | `` `raw == box`: cannot compare objects `` |
@@ -350,6 +372,7 @@ contract T v1:
 | `s + 1 == 2` | 23:5 | `` `s + 1`: cannot apply `+` to string and int `` |
 | `t + 5 > u` | 23:5 | `` `t + 5`: cannot apply `+` to timestamp and int `` |
 | `n AND b` | 23:5 | `` `n` is int, but `AND` needs bool `` |
+| `NOT n` | 23:9 | `` `n` is int, but `NOT` needs bool `` |
 | `IF n THEN b` | 23:8 | `` `n` is int, but `IF` needs bool `` |
 | `IF b THEN n` | 23:15 | `` `n` is int, but `THEN` needs bool `` |
 | `n IN {1, "a"}` | 23:14 | `` `"a"` is string, but `n` is int `` |
@@ -357,9 +380,15 @@ contract T v1:
 | `FOR EACH x IN n: x > 1` | 23:19 | `` `n` is int, but `FOR EACH` needs list `` |
 | `SUM(x IN n: x) > 1` | 23:14 | `` `n` is int, but `SUM` needs list `` |
 | `COUNT(n) > 1` | 23:11 | `` `n` is int, but `COUNT` needs list `` |
+| `SUM(x IN items WHERE n: x.price) > 1` | 23:26 | `` `n` is int, but `WHERE` needs bool `` |
+| `FOR EACH x IN items: x.price` | 23:26 | `` `x.price` is int, but a rule must be bool `` |
 | `SUM(x IN tags: x) > 1` | 23:20 | `` `x` is string, but `SUM` needs a number `` |
 | `m > 3` | 23:5 | `` `m` may be null; check `m IS NOT NULL` first `` |
 | `m > 3 AND m IS NOT NULL` | 23:5 | `` `m` may be null; check `m IS NOT NULL` first `` |
+| `(IF m IS NOT NULL THEN b) AND m > 3` | 23:35 | `` `m` may be null; check `m IS NOT NULL` first `` |
+| `IF m IS NOT NULL OR b THEN m > 3` | 23:32 | `` `m` may be null; check `m IS NOT NULL` first `` |
+| `NOT (m IS NOT NULL) AND m > 3` | 23:29 | `` `m` may be null; check `m IS NOT NULL` first `` |
+| `m IS NOT NULL⏎m > 3` | 24:5 | `` `m` may be null; check `m IS NOT NULL` first `` |
 | `m IS NOT NULL OR m > 3` | 23:22 | `` `m` may be null; a check joined with `OR` does not protect it, use `AND` `` |
 | `m IS NULL OR m > 3` | 23:18 | `` `m` may be null; write `IF m IS NOT NULL THEN …` instead `` |
 | `b OR m IS NULL OR m > 3` | 23:23 | `` `m` may be null; write `IF m IS NOT NULL THEN …` instead `` |
@@ -438,7 +467,14 @@ Planned theorems, from the proposal:
 - type soundness;
 - candidate: if a connection check passes and the producer accepts a payload, the consumer accepts it.
 
-**Before stage 7, show the user the formal statements and the definitions they depend on, and wait for approval before writing proofs.** The model covers the core only (after desugaring). The Lean model does not prove the Z3 encoding faithful; say so in the README and `DEVIATIONS.md`.
+**The user writes the theorem statements.** Before stage 7, show him the definitions they depend on and wait for approval; write proofs only for his statements.
+
+Rules for proofs:
+- Complete: no `sorry`, `admit`, added axioms, `native_decide` or `unsafe`.
+- `#print axioms` for each theorem may show only `propext`, `Classical.choice` and `Quot.sound`.
+- For each theorem, prove an example showing that its assumptions can be met.
+
+The model covers the core only (after desugaring). The Lean model does not prove the Z3 encoding faithful; say so in the README and `DEVIATIONS.md`.
 
 ## README
 The README is part of what gets graded (the professor inspects the repo). It should contain:

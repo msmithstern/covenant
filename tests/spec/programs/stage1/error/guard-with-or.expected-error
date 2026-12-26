@@ -1,1 +1,1 @@
-guard-with-or.rhm:8:8: `purchase` may be null; check only `purchase IS NOT NULL`
+guard-with-or.rhm:8:34: `purchase` may be null; a check joined with `OR` does not protect it, use `AND`

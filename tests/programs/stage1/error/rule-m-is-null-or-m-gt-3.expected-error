@@ -1,0 +1,1 @@
+rule-m-is-null-or-m-gt-3.rhm:23:18: `m` may be null; write `IF m IS NOT NULL THEN …` instead

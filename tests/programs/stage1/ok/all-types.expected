@@ -1,0 +1,17 @@
+(program
+ (contract T 1 open
+  (fields
+   (field a required int)
+   (field b required decimal)
+   (field c required (decimal 2))
+   (field d required string)
+   (field e required bool)
+   (field f required timestamp)
+   (field g required (timestamp "-05:00"))
+   (field h required (nullable (enum "x" "y")))
+   (field i required object)
+   (field j required list)
+   (field k required (nullable (list (nullable string))))
+   (field l required (list (list int)))
+   (field m required (object (field n required (nullable (list (object (field o required int))))))))
+  (rules (rule #f (<= (path f) (path g))))))

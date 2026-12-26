@@ -1,0 +1,1 @@
+more-is-null-guards-the-path.rhm:8:5: `box` may be null; check `box IS NOT NULL` first

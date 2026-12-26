@@ -1,0 +1,27 @@
+#lang covenant
+contract T v1:
+  fields:
+    n: int
+    m: int?
+    optional o: int
+    optional z: int?
+    d: decimal
+    s: string
+    b: bool
+    e: enum {"a", "b"}
+    tags: list(string)
+    card:
+      object?:
+        last4: string
+    items:
+      list:
+        price: int
+        note: string?
+  rules:
+    d == 12.340
+    d == 0.12345678901234567890123
+    n == 5.0
+    d > 1e3
+    d > 25e-1
+    n < d
+    n IN {1, -2, 2.5}

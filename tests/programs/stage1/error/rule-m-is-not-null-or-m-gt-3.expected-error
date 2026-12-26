@@ -1,0 +1,1 @@
+rule-m-is-not-null-or-m-gt-3.rhm:23:22: `m` may be null; a check joined with `OR` does not protect it, use `AND`

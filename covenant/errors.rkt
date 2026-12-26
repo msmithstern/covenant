@@ -10,7 +10,12 @@
 ;;   (static_error message stx)
 ;;
 ;; raises a Covenant error whose message starts with the source location of
-;; `stx` ("file:line:col: message"). At compile time this stops `raco
+;; `stx` ("file:line:col: message"). Racket counts columns from 0; Covenant
+;; reports them from 1.
+;;
+;;   (static_error_at source line col message)
+;;
+;; does the same for a line and a column counted from 1. At compile time this stops `raco
 ;; make`. `stx` may be #f, in which case there is no location.
 ;;
 ;; Covenant errors (static and run time) are `exn:fail:covenant`, a subtype of
@@ -32,13 +37,13 @@
 ;;   (warn where message)           prints "warning: where: message" to stderr
 ;;
 
-(provide static_error location_of line_of run_error data_error warn)
+(provide static_error static_error_at location_of line_of run_error data_error warn)
 
 (define (location-string stx)
   (and (syntax? stx)
        (syntax-source stx)
        (syntax-line stx)
-       (srcloc->string (srcloc (syntax-source stx) (syntax-line stx) (syntax-column stx)
+       (srcloc->string (srcloc (syntax-source stx) (syntax-line stx) (add1 (syntax-column stx))
                                (syntax-position stx) (syntax-span stx)))))
 
 ;; "file:line:col", or "" when unknown.
@@ -63,6 +68,14 @@
                              '()))))
 
 (define (static_error message stx) (covenant-error message stx))
+
+(define (static_error_at source line col message)
+  (raise (exn:fail:covenant
+          (string->immutable-string
+           (string-append (srcloc->string (srcloc source line col #f #f)) ": " message))
+          (continuation-marks #f)
+          ;; For DrRacket's highlighting: Racket's own 0-based column.
+          (list (srcloc source line (sub1 col) #f #f)))))
 
 (define (run_error message stx) (covenant-error message stx))
 

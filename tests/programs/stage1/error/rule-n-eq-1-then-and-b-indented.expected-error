@@ -1,0 +1,1 @@
+rule-n-eq-1-then-and-b-indented.rhm:24:7: unexpected `AND`; to continue a rule, end the previous line with `\`

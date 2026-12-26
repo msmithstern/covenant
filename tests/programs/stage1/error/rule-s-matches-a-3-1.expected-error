@@ -1,0 +1,1 @@
+rule-s-matches-a-3-1.rhm:23:15: invalid pattern: `{3,1}` has its limits reversed

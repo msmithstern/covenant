@@ -1,0 +1,1 @@
+more-sum-where-unguarded.rhm:23:26: `x.note` may be null; check `x.note IS NOT NULL` first

@@ -39,10 +39,15 @@ Covenant is a language for data contracts between services: what a payload must 
 ```
 Makefile  README.md  CLAUDE.md  DEVIATIONS.md  .gitignore
 covenant/        the language, installed as package "covenant" (--link)
-  info.rkt main.rkt (reader + #%module-begin; currently a stub)
+  info.rkt main.rkt (reader + #%module-begin; checks run at compile time)
   z3.rkt         Z3 subprocess, SMT-LIB strings, exact model values (from Tally)
   errors.rkt     static_error / run_error / data_error / warn (from Tally)
   json.rkt       JSON reader: exact numbers, line:col for every value (stage 0)
+  read.rkt       Shrubbery reader; turns its errors into Covenant errors (stage 1)
+  core.rhm       the core language, and printing it in core notation (stage 1)
+  parse.rhm      Shrubbery -> core, including desugaring (stage 1)
+  regex.rhm      MATCHES patterns -> a tree (stage 1)
+  types.rhm      names, types and narrowing (stage 1)
 tests/
   spec/          tests written by the user (the agent never edits these)
     json/ok/ json/error/ positions.txt   stage 0 (see tests/spec/README.md)
@@ -51,6 +56,7 @@ tests/
       error/          NAME.rhm + NAME.expected-error: the exact message
   json/          the agent's JSON tests, same layout as spec/json/
   unit/          unit tests (raco test)
+  programs/stage1/  the agent's programs, same layout as spec/programs/stage1/
   programs/pass/ fail/ runfail/   with .expected / .expected-error / .expected-warnings
   fixtures/      payloads, fake z3 scripts
   run-tests.rkt  test runner (from Tally)
@@ -114,7 +120,10 @@ connect Vendor.Order v3 -> Billing.Order v1
 - **Migrations:** `migrate Name vN -> vM:` followed by a block of `field = expr` lines and `remove {…}`.
 - **Connections:** `connect Producer vN -> Consumer vM`.
 
+- **No semicolons:** Shrubbery uses `;` to put several things on one line; Covenant rejects it everywhere outside strings and comments (decided 2026-12-26).
+
 **Shrubbery traps** (found by parse tests, 2026-12-22):
+- A file ending in `;` makes Shrubbery's parser fail with an internal error, so the reader looks for `;` before parsing.
 - `items: list:` with the fields on the next lines is an error ("empty block not allowed"), because a block must be indented further than the word before its `:`. Put `list:` on its own line. The reader should catch this and show the correct layout.
 - For the same reason, `qty: FOR EACH item IN items:` cannot have its body on the next line. Put the body on the same line, or `FOR EACH` on its own line under `qty:`.
 - A rule cannot continue on the next line without `\`, even if the line ends or starts with `AND`.
@@ -251,6 +260,7 @@ Approved 2026-12-23. Every message follows `FILE:LINE:COL: `. In the tables `⏎
 - Expressions are quoted as written, with line breaks and extra spaces collapsed.
 - **Which error is first:** syntax errors anywhere in the file come before name and type errors. Within a rule, name errors come before null and type errors. A path is checked from the left, and "may be missing" is reported before "may be null".
 - When the left side of an `OR` checks the same field that the right side uses unprotected, the null or missing error has a more specific message (see the `OR` rows below). This applies only when the check is itself one of the alternatives joined by `OR`, not part of a larger one such as `(m IS NOT NULL AND b)`. The position is still the unprotected use.
+- A `;` is reported before any other syntax error in the file, except one in a token before it, such as a bad string escape.
 - Other Shrubbery errors are passed through in the same format, with Shrubbery's own wording.
 
 **Declarations.** `migrate` is an error until stage 4, `connect` until stage 5.
@@ -330,6 +340,8 @@ contract T v1:
 | `IF n > 0` | 23:13 | `` expected `THEN` `` |
 | `n ==` | 23:9 | `` expected an expression `` |
 | `n > 0 and b` | 23:11 | `` unexpected `and` `` |
+| `n > 1;` | 23:10 | `` unexpected `;` `` |
+| `n > 1; b` | 23:10 | `` unexpected `;` `` |
 | `n = 1` | 23:7 | `` unexpected `=`; use `==` to compare `` |
 | `n > -m` | 23:10 | `` expected a number after `-` `` |
 | `SUM(x in items: x.price) == 1` | 23:10 | `` expected `IN` `` |

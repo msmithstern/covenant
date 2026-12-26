@@ -1,0 +1,1 @@
+guarded-card-last4-eq-a.rhm:14:5: `card` may be null; check `card IS NOT NULL` first

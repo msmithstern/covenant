@@ -1,0 +1,1 @@
+rule-s-matches-backspace.rhm:23:15: invalid pattern: `\b` is a backspace character; word boundaries are not supported

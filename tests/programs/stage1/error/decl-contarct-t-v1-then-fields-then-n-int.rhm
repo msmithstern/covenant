@@ -1,0 +1,4 @@
+#lang covenant
+contarct T v1:
+  fields:
+    n: int

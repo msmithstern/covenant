@@ -1,0 +1,4 @@
+(program
+ (contract A 12 closed (fields (field n required int)) (rules))
+ (contract A 2 open (fields (field optional required string))
+  (rules (rule #f (== (path optional) "x")))))

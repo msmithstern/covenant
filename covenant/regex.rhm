@@ -1,0 +1,231 @@
+#lang rhombus
+
+// Parses the patterns of `MATCHES`. Only a subset of regular expressions is
+// supported, one that Racket and Z3 can both match exactly:
+//
+//   alternatives  a|b      sequence  ab       group     (a)
+//   repetition    * + ? {2} {2,} {2,5}
+//   any character .        class     [a-z_]  [^0-9]
+//   escapes       \d \w \s and \D \W \S, \n \r \t, and `\` before punctuation
+//
+// A pattern always matches the whole string, so `^` and `$` are rejected.
+//
+//   parse_regex(text)  ->  a Regex, or a String saying what is wrong
+//
+// The Regex is a tree so that later stages can translate it to a Racket
+// regexp (stage 2) and a Z3 term (stage 3) from the same source.
+
+export:
+  Regex RxEmpty RxAny RxClass RxSeq RxAlt RxRepeat
+  parse_regex
+
+class Regex(): nonfinal
+class RxEmpty(): extends Regex
+class RxAny(): extends Regex
+// One character inside any of `ranges`, a list of [first, last] characters
+// (or outside all of them, if `negated`). The literal `a` is [[a, a]].
+class RxClass(negated :: Boolean, ranges :: List): extends Regex
+class RxSeq(left :: Regex, right :: Regex): extends Regex
+class RxAlt(left :: Regex, right :: Regex): extends Regex
+// `most` is #false when there is no upper limit.
+class RxRepeat(arg :: Regex, least :: Int, most :: maybe(Int)): extends Regex
+
+def digits = [[Char"0", Char"9"]]
+def word_chars = [[Char"a", Char"z"], [Char"A", Char"Z"], [Char"0", Char"9"], [Char"_", Char"_"]]
+def spaces = [[Char" ", Char" "], [Char"\t", Char"\t"], [Char"\n", Char"\n"],
+              [Char"\r", Char"\r"], [Char"\f", Char"\f"], [Char"\v", Char"\v"]]
+
+def quantifiers = "*+?{"
+def punctuation = "\\^$.|?*+()[]{}/-\"'`~!@#%&=_:;,<> "
+
+// Thrown (and caught in `parse_regex`) when a pattern is wrong.
+class BadPattern(why :: String)
+
+fun bad(why :: String): throw BadPattern(why)
+
+// The pattern's characters, and how far the parser has read.
+class Reader(text :: String, mutable i :: Int):
+  method peek() :: maybe(Char):
+    if i < text.length() | text[i] | #false
+  method next() :: Char:
+    let c = text[i]
+    i := i + 1
+    c
+  method at(c :: Char) :: Boolean:
+    peek() == c
+  method looking_at(s :: String) :: Boolean:
+    i + s.length() <= text.length() && text.substring(i, i + s.length()) == s
+
+fun parse_regex(text :: String) :: Regex || String:
+  try:
+    let r = Reader(text, 0)
+    let result = parse_alternatives(r)
+    // Alternatives stop only at the end or at a `)` that nothing opened.
+    when r.peek() | bad("unmatched `)`")
+    result
+    ~catch b :: BadPattern: b.why
+
+fun parse_alternatives(r :: Reader) :: Regex:
+  for values(left :: Regex = parse_sequence(r)) (_: 0..):
+    break_when !r.at(Char"|")
+    r.next()
+    RxAlt(left, parse_sequence(r))
+
+fun parse_sequence(r :: Reader) :: Regex:
+  for values(left :: Regex = RxEmpty()) (_: 0..):
+    break_when !r.peek() || r.at(Char"|") || r.at(Char")")
+    let right = parse_repeat(r)
+    match left
+    | RxEmpty(): right
+    | ~else: RxSeq(left, right)
+
+fun parse_repeat(r :: Reader) :: Regex:
+  let arg = parse_one(r)
+  if !at_quantifier(r)
+  | arg
+  | let start = r.i
+    let [least, most] = parse_quantifier(r)
+    when at_quantifier(r)
+    | // `*?`, `a**`: lazy or doubled repetition
+      bad("`" +& r.text.substring(start, r.i + 1) +& "` is not supported")
+    RxRepeat(arg, least, most)
+
+fun at_quantifier(r :: Reader) :: Boolean:
+  let c = r.peek()
+  if c | quantifiers.contains(to_string(c)) | #false
+
+fun parse_quantifier(r :: Reader) :: List:
+  match r.next()
+  | Char"*": [0, #false]
+  | Char"+": [1, #false]
+  | Char"?": [0, 1]
+  | Char"{":
+      let rest = r.text.substring(r.i, r.text.length())
+      let end = rest.find("}")
+      unless end | bad("`{` is never closed")
+      let inside = rest.substring(0, end)
+      let whole = "{" +& inside +& "}"
+      r.i := r.i + end + 1
+      let limits = whole_limits(inside) || bad("malformed repetition `" +& whole +& "`")
+      match limits
+      | [least, most] when most && most < least:
+          bad("`" +& whole +& "` has its limits reversed")
+      | ~else: limits
+
+// "2" -> [2, 2], "2," -> [2, #false], "2,5" -> [2, 5], else #false
+fun whole_limits(s :: String) :: maybe(List):
+  let comma = s.find(",")
+  let least = whole_number(if comma | s.substring(0, comma) | s)
+  let rest = comma && s.substring(comma + 1, s.length())
+  cond
+  | !least: #false
+  | !comma: [least, least]
+  | rest == "": [least, #false]
+  | whole_number(rest): [least, whole_number(rest)]
+  | ~else: #false
+
+fun whole_number(s :: String) :: maybe(Int):
+  if s != "" && all_digits(s) | s.to_int() | #false
+
+fun all_digits(s :: String) :: Boolean:
+  for values(ok = #true) (c: s):
+    ok && Char"0" <= c && c <= Char"9"
+
+// One character, class or group.
+fun parse_one(r :: Reader) :: Regex:
+  let start = r.i
+  let c = r.next()
+  match c
+  | Char"(":
+      when r.at(Char"?") | bad("`(?` is not supported")
+      let inside = parse_alternatives(r)
+      unless r.at(Char")") | bad("`(` is never closed")
+      r.next()
+      inside
+  | Char"[": parse_class(r)
+  | Char".": RxAny()
+  | Char"\\":
+      match parse_escape(r)
+      | [negated, ranges]: RxClass(negated, ranges)
+  | Char"^" || Char"$":
+      let at_edge = if c == Char"^" | start == 0 | r.i == r.text.length()
+      if at_edge
+      | bad("remove `" +& c +& "`; patterns already match the whole value")
+      | bad("`" +& c +& "` is not supported")
+  | Char"*" || Char"+" || Char"?" || Char"{":
+      bad("nothing for `" +& c +& "` to repeat")
+  | Char"]" || Char"}": bad("unmatched `" +& c +& "`")
+  | ~else: one_char(c)
+
+fun one_char(c :: Char) :: Regex:
+  check_not_backspace(c)
+  RxClass(#false, [[c, c]])
+
+// In a Covenant string, "\b" is a backspace character. In a pattern it was
+// almost certainly meant as a word boundary.
+fun check_not_backspace(c :: Char):
+  when c == Char"\b"
+  | bad("`\\b` is a backspace character; word boundaries are not supported")
+
+// An escape, after its backslash: [negated, ranges].
+fun parse_escape(r :: Reader) :: List:
+  unless r.peek() | bad("nothing after `\\`")
+  let c = r.next()
+  match c
+  | Char"d": [#false, digits]
+  | Char"D": [#true, digits]
+  | Char"w": [#false, word_chars]
+  | Char"W": [#true, word_chars]
+  | Char"s": [#false, spaces]
+  | Char"S": [#true, spaces]
+  | Char"n": [#false, [[Char"\n", Char"\n"]]]
+  | Char"r": [#false, [[Char"\r", Char"\r"]]]
+  | Char"t": [#false, [[Char"\t", Char"\t"]]]
+  | ~else:
+      if punctuation.contains(to_string(c))
+      | [#false, [[c, c]]]
+      | bad("`\\" +& c +& "` is not supported")
+
+// A class, after its `[`.
+fun parse_class(r :: Reader) :: Regex:
+  let negated = r.at(Char"^")
+  when negated | r.next()
+  let ranges:
+    for values(ranges :: List = []) (_: 0..):
+      unless r.peek() | bad("`[` is never closed")
+      break_when r.at(Char"]")
+      ranges ++ parse_class_item(r)
+  r.next()
+  when ranges == [] | bad("`[" +& (if negated | "^" | "") +& "]` has no characters")
+  RxClass(negated, ranges)
+
+// `a`, `a-z` or an escape, as a list of ranges.
+fun parse_class_item(r :: Reader) :: List:
+  let start = r.i
+  let first = class_char(r)
+  // A `-` right before the `]` is an ordinary character.
+  let is_range = r.at(Char"-") && !r.looking_at("-]")
+  if is_range
+  | r.next()
+    unless r.peek() | bad("`[` is never closed")
+    let last = class_char(r)
+    let written = r.text.substring(start, r.i)
+    match [first, last]
+    | [[[a, b]], [[c, d]]] when a == b && c == d:
+        when d < a | bad("`" +& written +& "` has its limits reversed")
+        [[a, d]]
+    | ~else: bad("`" +& written +& "` is not a range of characters")
+  | first
+
+// The ranges of one character or escape in a class.
+fun class_char(r :: Reader) :: List:
+  let c = r.next()
+  match c
+  | Char"\\":
+      let at = r.i - 1
+      match parse_escape(r)
+      | [#false, ranges]: ranges
+      | ~else: bad("`" +& r.text.substring(at, r.i) +& "` is not supported inside `[]`")
+  | ~else:
+      check_not_backspace(c)
+      [[c, c]]

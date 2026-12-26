@@ -1,0 +1,1 @@
+rule-m-eq-null.rhm:23:10: unexpected `null`; use `m IS NULL`

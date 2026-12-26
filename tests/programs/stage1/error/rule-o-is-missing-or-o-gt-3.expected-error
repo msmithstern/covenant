@@ -1,0 +1,1 @@
+rule-o-is-missing-or-o-gt-3.rhm:23:21: `o` may be missing; write `IF o IS PRESENT THEN …` instead

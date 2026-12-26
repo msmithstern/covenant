@@ -1,0 +1,1 @@
+rule-if-b-then-n.rhm:23:15: `n` is int, but `THEN` needs bool

@@ -1,0 +1,1 @@
+rule-if-m-is-not-null-then-b-and-m-gt-3.rhm:23:35: `m` may be null; check `m IS NOT NULL` first

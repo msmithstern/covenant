@@ -1,0 +1,1 @@
+rule-s-matches-a-caret-b.rhm:23:15: invalid pattern: `^` is not supported

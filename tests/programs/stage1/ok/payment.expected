@@ -1,0 +1,22 @@
+(program
+ (contract Payment 1 closed
+  (fields
+   (field id required string)
+   (field status required (enum "authorized" "captured" "refunded" "failed"))
+   (field amount_captured required int)
+   (field fee required int)
+   (field net required int)
+   (field captured_at required (nullable timestamp))
+   (field refunded_at required (nullable timestamp))
+   (field note optional string)
+   (field card required (nullable object))
+   (field bank_account required (nullable object)))
+  (rules
+   (rule #f (== (+ (path fee) (path net)) (path amount_captured)))
+   (rule refund_time
+    (if (== (path status) "refunded")
+        (and (and (not (is-null (path refunded_at)))
+                  (not (is-null (path captured_at))))
+             (>= (path refunded_at) (path captured_at)))))
+   (rule #f (matches (path id) "pay_.*"))
+   (rule #f (exactly-one (path card) (path bank_account))))))

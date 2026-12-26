@@ -1,0 +1,1 @@
+rule-for-each-x-in-n-x-gt-1.rhm:23:19: `n` is int, but `FOR EACH` needs list

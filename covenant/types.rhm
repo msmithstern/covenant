@@ -1,0 +1,373 @@
+#lang rhombus
+
+// The type checker for rules.
+//
+//   check_program(program)   raises the first error it finds, if any
+//
+// Each rule is checked in two passes, so that name errors come before type
+// errors:
+//   1. `check_names`: every field exists, every list has a known element
+//      type, and no bound name hides another name;
+//   2. `type_of`: finds the type of every expression, from the inside out,
+//      and that every field that may be null or missing is guarded.
+//
+// ---------------------------------------------------------------------
+// How narrowing works
+//
+// `m: int?` may be null, so `m > 3` alone is an error. A guard makes it
+// safe, but only in the places the guard protects:
+//
+//   IF m IS NOT NULL THEN m > 3          the THEN part
+//   m IS NOT NULL AND m > 3              the right side of the AND
+//   SUM(x IN l WHERE x.n IS NOT NULL: x.n)    the body of the SUM
+//
+// The checker carries an environment, `Env`, down through the rule. One
+// part of it, `known`, is the set of things that must be true wherever the
+// current expression is evaluated: "m is not null", "o is present".
+//
+//   - `facts_from(c)` says what is known once the condition `c` is true:
+//       NOT (p IS NULL)      ->  p is not null
+//       NOT (p IS MISSING)   ->  p is present
+//       a AND b              ->  what a gives and what b gives
+//       anything else        ->  nothing
+//     An OR gives nothing, because either side alone may have made it true.
+//     An IF gives nothing, because it is also true when its condition is
+//     false.
+//
+//   - `type_of` adds facts in exactly three places. They are the three
+//     calls of `env.assume` below:
+//       a AND b              b is checked with a's facts
+//       IF c THEN b          b is checked with c's facts
+//       SUM(... WHERE c: b)  b is checked with c's facts
+//     Guards in a FOR EACH need nothing extra: they are ANDs and IFs
+//     inside its body.
+//
+//   - `check_usable` is called wherever a field's value is used. It looks
+//     at the field's declared type, and if that allows null or missing, the
+//     matching fact must be in `known`.
+//
+// `Env` is never modified. `env.assume(...)` returns a new one, which is
+// passed only to the part that the guard protects. So a guard cannot leak:
+// in `(IF m IS NOT NULL THEN b) AND m > 3`, the fact exists only while `b`
+// is checked, and `m > 3` is checked with the original `env`. Each rule
+// starts from an empty `known`, so a guard in one rule does not protect the
+// next.
+//
+// The parser has already turned `IS NOT NULL` into `NOT (... IS NULL)` and
+// `IS PRESENT` into `NOT (... IS MISSING)`, so there is one form of each
+// guard to recognize, however the user wrote it.
+// ---------------------------------------------------------------------
+
+import:
+  "core.rhm" open
+  "errors.rkt" open
+
+export:
+  check_program
+
+fun fail(at :: Place, message :: String):
+  static_error_at(at.source, at.line, at.col, message)
+
+fun quoted(e :: Expr) :: String:
+  "`" +& e.src.text +& "`"
+
+// A fact about the field at `names`: what == "null" means it is not null,
+// what == "missing" means it is present.
+fun fact(what :: String, names :: List) :: List:
+  [what, names]
+
+// What is known at some point in a rule.
+//   fields  the contract's fields
+//   bound   the names bound by FOR EACH and SUM, with their types
+//   known   the facts that hold here
+//   or_checks   checks on the left of an enclosing OR. They protect nothing;
+//               they are kept only to give a better error message.
+class Env(fields :: List, bound :: Map, known :: Set, or_checks :: Map):
+  method bind(name :: String, type :: Type) :: Env:
+    Env(fields, bound ++ {name: type}, known, or_checks)
+  method assume(facts :: List) :: Env:
+    Env(fields, bound, known ++ Set(& facts), or_checks)
+  method after_or(checks :: Map) :: Env:
+    Env(fields, bound, known, or_checks ++ checks)
+
+fun check_program(p :: Program):
+  for (c: p.contracts):
+    for (r: c.rules):
+      let env = Env(c.fields, {}, Set(), {})
+      check_names(r.body, env)
+      check_bool(r.body, env, #false)
+
+// ------------------------------------------------------- finding fields
+
+fun find_field(fields :: List, name :: String) :: maybe(Field):
+  fields.find(fun (f :: Field): f.name == name)
+
+// One name of a path. `names` is the path up to it; `type` is its declared
+// type without the `?`.
+class Step(names :: List, is_optional :: Boolean, is_nullable :: Boolean, type :: Type):
+  method shown() :: String:
+    String.join(names, ".")
+
+fun step(names :: List, is_optional :: Boolean, type :: Type) :: Step:
+  match type
+  | TNullable(inner): Step(names, is_optional, #true, inner)
+  | ~else: Step(names, is_optional, #false, type)
+
+// The steps of a path, from the left. An unknown name is an error.
+fun steps(p :: Path, env :: Env) :: List:
+  let name = p.names[0]
+  let field = find_field(env.fields, name)
+  let first:
+    cond
+    | env.bound.has_key(name): step([name], #false, env.bound[name])
+    | field: step([name], field.is_optional, field.type)
+    | ~else: fail(p.places[0], "unknown field `" +& name +& "`")
+  for values(done :: List = [first]) (name: p.names.drop(1), at: p.places.drop(1)):
+    let last :: Step = done[done.length() - 1]
+    match last.type
+    | TObject(#false):
+        fail(at, "unknown field `" +& name +& "`: `" +& last.shown()
+                   +& "` does not declare its fields")
+    | TObject(fields):
+        let f = find_field(fields, name)
+        unless f | fail(at, "unknown field `" +& name +& "` in `" +& last.shown() +& "`")
+        done.add(step(last.names.add(name), f.is_optional, f.type))
+    | other:
+        fail(at, "unknown field `" +& name +& "`: `" +& last.shown() +& "` is "
+                   +& type_name(other) +& ", not object")
+
+fun last_step(p :: Path, env :: Env) :: Step:
+  let all = steps(p, env)
+  all[all.length() - 1]
+
+// --------------------------------------------------------- pass 1: names
+
+fun check_names(e :: Expr, env :: Env):
+  match e
+  | p :: Path: steps(p, env)
+  | Arith(_, _, l, r): check_all_names([l, r], env)
+  | Compare(_, _, l, r): check_all_names([l, r], env)
+  | And(_, l, r, _): check_all_names([l, r], env)
+  | Or(_, l, r): check_all_names([l, r], env)
+  | Not(_, a): check_names(a, env)
+  | If(_, c, b): check_all_names([c, b], env)
+  | IsNull(_, p): check_names(p, env)
+  | IsMissing(_, p): check_names(p, env)
+  | In(_, p, _): check_names(p, env)
+  | Matches(_, p, _, _): check_names(p, env)
+  | ExactlyOne(_, paths): check_all_names(paths, env)
+  | Count(_, l): check_names(l, env)
+  | ForEach(_, name, at, l, body):
+      check_names(body, bind_element(name, at, l, "FOR EACH", env))
+  | Sum(_, name, at, l, c, body):
+      check_all_names([c, body], bind_element(name, at, l, "SUM", env))
+  | ~else: #void   // literals
+
+fun check_all_names(es :: List, env :: Env):
+  for (e: es): check_names(e, env)
+
+// The environment for the body of `FOR EACH name IN l` (or `SUM`).
+fun bind_element(name :: String, at :: Place, l :: Path, form :: String, env :: Env) :: Env:
+  when find_field(env.fields, name)
+  | fail(at, "`" +& name +& "` is already the name of a field")
+  when env.bound.has_key(name)
+  | fail(at, "`" +& name +& "` is already bound")
+  env.bind(name, element_type(l, form, env))
+
+fun element_type(l :: Path, form :: String, env :: Env) :: Type:
+  match last_step(l, env).type
+  | TList(#false):
+      fail(l.src.at, quoted(l) +& " does not declare the type of its elements")
+  | TList(element): element
+  | other: fail(l.src.at, wrong_type(l, other, form, "list"))
+
+// ----------------------------------------- null, missing and narrowing
+
+// What is known once `c` is true (see the top of this file).
+fun facts_from(c :: Expr) :: List:
+  match c
+  | Not(_, IsNull(_, p)): [fact("null", p.names)]
+  | Not(_, IsMissing(_, p)): [fact("missing", p.names)]
+  | And(_, l, r, _): facts_from(l) ++ facts_from(r)
+  | ~else: []
+
+// A field's value is used here: every step of its path must be present and
+// not null. Returns the field's type.
+fun check_usable(p :: Path, env :: Env) :: Type:
+  let all = steps(p, env)
+  for (s: all):
+    check_present(p, s, env)
+    check_not_null(p, s, env)
+  (all[all.length() - 1] :: Step).type
+
+// Like `check_usable`, for a check on the field itself (`p IS NULL`): only
+// the steps before the last must be usable. Returns the last step.
+fun check_reachable(p :: Path, env :: Env) :: Step:
+  let all = steps(p, env)
+  for (s: all.drop_last(1)):
+    check_present(p, s, env)
+    check_not_null(p, s, env)
+  all[all.length() - 1]
+
+fun check_present(p :: Path, s :: Step, env :: Env):
+  when s.is_optional && !env.known.contains(fact("missing", s.names))
+  | unprotected(p, s, "missing", "IS PRESENT", env)
+
+fun check_not_null(p :: Path, s :: Step, env :: Env):
+  when s.is_nullable && !env.known.contains(fact("null", s.names))
+  | unprotected(p, s, "null", "IS NOT NULL", env)
+
+// `s`, part of the path `p`, may be null or missing (`what`), and no guard
+// protects it. `guard` is the check that would.
+fun unprotected(p :: Path, s :: Step, what :: String, guard :: String, env :: Env):
+  let problem = "`" +& s.shown() +& "` may be " +& what
+  let check = s.shown() +& " " +& guard
+  let advice:
+    match env.or_checks.get(fact(what, s.names), #false)
+    | "guard": "; a check joined with `OR` does not protect it, use `AND`"
+    | "opposite": "; write `IF " +& check +& " THEN …` instead"
+    | ~else: "; check `" +& check +& "` first"
+  fail(p.src.at, problem +& advice)
+
+// The checks among the alternatives of an OR's left side, by the fact they
+// are about: "guard" for `m IS NOT NULL OR ...`, "opposite" for
+// `m IS NULL OR ...`. Only for the wording of errors in the right side.
+fun or_checks_in(e :: Expr) :: Map:
+  match e
+  | Or(_, l, r): or_checks_in(l) ++ or_checks_in(r)
+  | Not(_, IsNull(_, p)): {fact("null", p.names): "guard"}
+  | Not(_, IsMissing(_, p)): {fact("missing", p.names): "guard"}
+  | IsNull(_, p): {fact("null", p.names): "opposite"}
+  | IsMissing(_, p): {fact("missing", p.names): "opposite"}
+  | ~else: {}
+
+// --------------------------------------------------------- pass 2: types
+
+// The type of `e`. This is where narrowing happens: each `env.assume`
+// passes the facts of a guard to the part it protects, and to nothing else.
+fun type_of(e :: Expr, env :: Env) :: Type:
+  match e
+  | Num(_, v): (if v is_a Int | TInt() | TDecimal(#false))
+  | Str(_, _): TString()
+  | Bool(_, _): TBool()
+  | p :: Path: check_usable(p, env)
+  | Arith(_, op, l, r): arith_type(e, op, l, r, env)
+  | Compare(_, op, l, r):
+      check_comparison(e, op, l, r, env)
+      TBool()
+
+  | And(_, l, r, from_lines):
+      let user = if from_lines | #false | "AND"
+      check_bool(l, env, user)
+      check_bool(r, env.assume(facts_from(l)), user)
+      TBool()
+  | If(_, c, b):
+      check_bool(c, env, "IF")
+      check_bool(b, env.assume(facts_from(c)), "THEN")
+      TBool()
+  | Sum(_, name, at, l, c, body):
+      check_usable(l, env)
+      let inside = bind_element(name, at, l, "SUM", env)
+      check_bool(c, inside, "WHERE")
+      let t = type_of(body, inside.assume(facts_from(c)))
+      unless is_number(t) | fail(body.src.at, wrong_type(body, t, "SUM", "a number"))
+      t
+
+  | Or(_, l, r):
+      check_bool(l, env, "OR")
+      check_bool(r, env.after_or(or_checks_in(l)), "OR")
+      TBool()
+  | Not(_, a):
+      check_bool(a, env, "NOT")
+      TBool()
+  | ForEach(_, name, at, l, body):
+      check_usable(l, env)
+      check_bool(body, bind_element(name, at, l, "FOR EACH", env), #false)
+      TBool()
+  | Count(_, l):
+      let t = check_usable(l, env)
+      unless t is_a TList | fail(l.src.at, wrong_type(l, t, "COUNT", "list"))
+      TInt()
+
+  | IsMissing(_, p):
+      let s = check_reachable(p, env)
+      unless s.is_optional | fail(p.src.at, quoted(p) +& " can never be missing")
+      TBool()
+  | IsNull(_, p):
+      let s = check_reachable(p, env)
+      unless s.is_nullable | fail(p.src.at, quoted(p) +& " can never be null")
+      // `optional x: T?` must be known to be present first.
+      check_present(p, s, env)
+      TBool()
+  | ExactlyOne(_, paths):
+      // Counts the fields that are present and not null, so they need no guard.
+      for (p: paths): check_reachable(p, env)
+      TBool()
+  | In(_, p, choices):
+      let t = check_usable(p, env)
+      for (v: choices):
+        let vt = type_of(v, env)
+        unless comparable(t, vt)
+        | fail(v.src.at, quoted(v) +& " is " +& type_name(vt) +& ", but "
+                           +& quoted(p) +& " is " +& type_name(t))
+        check_enum_value(v, t, p)
+      TBool()
+  | Matches(_, p, _, _):
+      let t = check_usable(p, env)
+      unless is_text(t) | fail(p.src.at, wrong_type(p, t, "MATCHES", "string"))
+      TBool()
+
+// `user` is the keyword that needs `e` to be a bool, or #false for a rule.
+fun check_bool(e :: Expr, env :: Env, user :: maybe(String)):
+  let t = type_of(e, env)
+  unless t is_a TBool
+  | fail(e.src.at,
+         if user
+         | wrong_type(e, t, user, "bool")
+         | quoted(e) +& " is " +& type_name(t) +& ", but a rule must be bool")
+
+fun wrong_type(e :: Expr, t :: Type, user :: String, needed :: String) :: String:
+  quoted(e) +& " is " +& type_name(t) +& ", but `" +& user +& "` needs " +& needed
+
+fun is_number(t :: Type) :: Boolean:
+  t is_a TInt || t is_a TDecimal
+
+// An enum can be used wherever a string can.
+fun is_text(t :: Type) :: Boolean:
+  t is_a TString || t is_a TEnum
+
+fun arith_type(e :: Expr, op :: String, l :: Expr, r :: Expr, env :: Env) :: Type:
+  let lt = type_of(l, env)
+  let rt = type_of(r, env)
+  unless is_number(lt) && is_number(rt)
+  | fail(e.src.at, quoted(e) +& ": cannot apply `" +& op +& "` to "
+                     +& type_name(lt) +& " and " +& type_name(rt))
+  if lt is_a TInt && rt is_a TInt | TInt() | TDecimal(#false)
+
+fun comparable(a :: Type, b :: Type) :: Boolean:
+  (is_number(a) && is_number(b))
+    || (is_text(a) && is_text(b))
+    || (a is_a TBool && b is_a TBool)
+    || (a is_a TTimestamp && b is_a TTimestamp)
+
+fun check_comparison(e :: Expr, op :: String, l :: Expr, r :: Expr, env :: Env):
+  let lt = type_of(l, env)
+  let rt = type_of(r, env)
+  fun wrong(why :: String): fail(e.src.at, quoted(e) +& ": " +& why)
+  cond
+  | lt is_a TObject && rt is_a TObject: wrong("cannot compare objects")
+  | lt is_a TList && rt is_a TList: wrong("cannot compare lists")
+  | !comparable(lt, rt):
+      wrong("cannot compare " +& type_name(lt) +& " with " +& type_name(rt))
+  | op != "==" && op != "!=" && !is_number(lt) && !(lt is_a TTimestamp):
+      wrong(type_name(lt) +& " has no order")
+  | ~else:
+      check_enum_value(l, rt, r)
+      check_enum_value(r, lt, l)
+
+// A string literal used with the enum `other` must be one of its values.
+fun check_enum_value(literal :: Expr, t :: Type, other :: Expr):
+  match [literal, t]
+  | [Str(_, s), TEnum(choices)] when !choices.contains(s):
+      fail(literal.src.at, quoted(literal) +& " is not a value of " +& quoted(other))
+  | ~else: #void

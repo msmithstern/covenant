@@ -1,0 +1,4 @@
+field-items-list-then-sku-string.rhm:4:12: `list:` must be on its own line, with its fields indented below it:
+  items:
+    list:
+      ...

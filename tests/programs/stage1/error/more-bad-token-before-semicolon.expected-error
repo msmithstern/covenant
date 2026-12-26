@@ -1,0 +1,1 @@
+more-bad-token-before-semicolon.rhm:23:15: unknown escape `\d` in a string; write `\\d`

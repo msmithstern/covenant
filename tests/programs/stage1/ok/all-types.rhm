@@ -1,0 +1,22 @@
+#lang covenant
+contract T v1:
+  fields:
+    a: int
+    b: decimal
+    c: decimal(2)
+    d: string
+    e: bool
+    f: timestamp
+    g: timestamp(assume "-05:00")
+    h: enum {"x", "y"}?
+    i: object
+    j: list
+    k: list(string?)?
+    l: list(list(int))
+    m:
+      object:
+        n:
+          list?:
+            o: int
+  rules:
+    f <= g

@@ -1,0 +1,2 @@
+#lang covenant
+contract T v1

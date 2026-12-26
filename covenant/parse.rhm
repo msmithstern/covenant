@@ -1,0 +1,731 @@
+#lang rhombus
+
+// From Shrubbery to the core language (core.rhm).
+//
+// Shrubbery has already grouped the file by lines, indentation and
+// brackets, but knows nothing about precedence or keywords. This module
+// reads each group's terms from left to right with a `Cursor`, one
+// function per level of precedence, loosest first:
+//
+//   constraint  ::= IF or THEN constraint  |  FOR EACH x IN path: constraint...
+//                |  or
+//   or          ::= and OR and ...
+//   and         ::= not AND not ...
+//   not         ::= NOT not  |  comparison
+//   comparison  ::= sum < sum < ...  |  path IS ...  |  path IN {...}
+//                |  path MATCHES "..."  |  sum
+//   sum         ::= product + product - ...
+//   product     ::= primary * primary ...
+//   primary     ::= literal | path | ( constraint ) | SUM(...) | COUNT(...)
+//                |  EXACTLY ONE OF {...}
+//
+// Sugar is removed here, as it is read: `IS NOT NULL`, `IS PRESENT`,
+// chains of comparisons, and `list:` with fields. Types are not checked
+// here (see types.rhm), only that types are written correctly.
+
+import:
+  "core.rhm" open
+  "regex.rhm" open
+  "errors.rkt" open
+  "read.rkt" open
+
+export:
+  parse_program
+
+// Uppercase words of the language, and words that JSON gives a meaning.
+def keywords = ["IF", "THEN", "AND", "OR", "NOT", "IS", "NULL", "MISSING", "PRESENT", "IN",
+                "MATCHES", "EXACTLY", "ONE", "OF", "FOR", "EACH", "SUM", "WHERE", "COUNT",
+                "true", "false", "null"]
+
+def comparisons = ["==", "!=", "<", "<=", ">", ">="]
+
+// Larger exponents are refused, as in payloads (json.rkt).
+def exponent_limit = 1000
+
+// ------------------------------------------------------ terms and places
+
+fun fail(at :: Place, message :: String):
+  static_error_at(at.source, at.line, at.col, message)
+
+// Shrubbery wraps some notation, such as `@{...}`, in brackets that are not
+// in the file and so have no place; the first term inside them has one.
+fun place(t :: Syntax) :: Place:
+  let loc :: maybe(Srcloc) = t.srcloc()
+  if loc
+  | Place(loc.source, loc.line, loc.column + 1)
+  | match t.unwrap()
+    | [_, group :: Syntax, _, ...]: place(group.unwrap_group()[0])
+
+// `n` columns further on the same line.
+fun shift(at :: Place, n :: Int) :: Place:
+  Place(at.source, at.line, at.col + n)
+
+fun text(t :: Syntax) :: String:
+  t.to_source_string()
+
+// Just after a term, where a missing word is reported.
+fun place_after(t :: Syntax) :: Place:
+  let lines = text(t).split("\n")
+  let last = lines[lines.length() - 1]
+  let at = place(t)
+  if lines.length() == 1
+  | shift(at, last.length())
+  | Place(at.source, at.line + lines.length() - 1, last.length() + 1)
+
+// The name of an identifier or operator; #false for any other term.
+fun word(t :: maybe(Syntax)) :: maybe(String):
+  match t && t.unwrap()
+  | s :: Symbol: to_string(s)
+  | [tag :: Syntax, o :: Syntax] when tag.unwrap() == #'op: to_string(o.unwrap())
+  | ~else: #false
+
+fun is_identifier(t :: Syntax) :: Boolean:
+  t.unwrap() is_a Symbol
+
+// The groups inside a bracketed term or block; #false if `t` is not one.
+// `shape` is #'parens, #'braces or #'block.
+fun groups_in(t :: maybe(Syntax), shape :: Symbol) :: maybe(List):
+  match t && t.unwrap()
+  | [tag :: Syntax, group, ...] when tag.unwrap() == shape: [group, ...]
+  | ~else: #false
+
+// What to call a term in an error: its text, but only `:` for a block.
+fun shown(t :: Syntax) :: String:
+  if groups_in(t, #'block) | ":" | collapse(text(t))
+
+// Text as written, but on one line: outside string literals, line breaks,
+// `\` before them and repeated spaces become a single space.
+fun collapse(written :: String) :: String:
+  let values(out, _, _, _):
+    for values(out = "", in_string = #false, escaped = #false, gap = #false) (c: written):
+      cond
+      | in_string:
+          let closes = c == Char"\"" && !escaped
+          values(out +& c, !closes, c == Char"\\" && !escaped, #false)
+      | c.is_whitespace() || c == Char"\\":
+          values(out, #false, #false, #true)
+      | ~else:
+          values(out +& (if gap && out != "" | " " | "") +& c, c == Char"\"", #false, #false)
+  out
+
+// Reads a group's terms from left to right. `start` is where the group
+// starts, for a word that is missing before any term.
+class Cursor(terms :: List, start :: Place, mutable i :: Int):
+  method peek() :: maybe(Syntax):
+    if i < terms.length() | terms[i] | #false
+  method next() :: Syntax:
+    let t = terms[i]
+    i := i + 1
+    t
+  // The next term as a word, or #false.
+  method word() :: maybe(String):
+    this_word(peek())
+  method at_word(w :: String) :: Boolean:
+    this_word(peek()) == w
+  // Where a word is missing: just after the previous term.
+  method here_after() :: Place:
+    if i == 0 | start | place_after(terms[i - 1])
+  // The `Src` of what was read since term `from`.
+  method src(from :: Int) :: Src:
+    let read = terms.sublist(from, i)
+    Src(place(read[0]), collapse(Syntax.make_group(read).to_source_string()))
+
+def this_word = word
+
+fun cursor(group :: Syntax) :: Cursor:
+  let terms = group.unwrap_group()
+  Cursor(terms, place(terms[0]), 0)
+
+// A cursor for the single group inside a bracketed term.
+fun inner_cursor(t :: Syntax, groups :: List) :: Cursor:
+  match groups
+  | []: Cursor([], shift(place(t), 1), 0)
+  | [group]: cursor(group)
+  | [_, extra, _, ...]: unexpected(extra.unwrap_group()[0])
+
+// ------------------------------------------------------- common errors
+
+fun missing(c :: Cursor, what :: String):
+  fail(c.here_after(), "expected " +& what)
+
+fun unexpected(t :: Syntax):
+  let what = "unexpected `" +& shown(t) +& "`"
+  match word(t)
+  | "=": fail(place(t), what +& "; use `==` to compare")
+  | "IF": fail(place(t), what +& "; put it in parentheses")
+  | "FOR": fail(place(t), "unexpected `FOR EACH`; put it in parentheses")
+  | ~else: fail(place(t), what)
+
+fun check_end(c :: Cursor):
+  when c.peek() | unexpected(c.peek())
+
+// The next term must be the word `w`.
+fun expect_word(c :: Cursor, w :: String):
+  if c.at_word(w) | c.next() | missing(c, "`" +& w +& "`")
+
+// The groups in the next term, which must be a `shape`, written `open`.
+fun expect_groups(c :: Cursor, shape :: Symbol, open :: String) :: List:
+  let groups = groups_in(c.peek(), shape)
+  unless groups | missing(c, "`" +& open +& "`")
+  c.next()
+  groups
+
+// The next term must be a name that is not a keyword.
+fun expect_name(c :: Cursor) :: Syntax:
+  let t = c.peek()
+  cond
+  | !t || groups_in(t, #'block): missing(c, "a name")
+  | !is_identifier(t): fail(place(t), "expected a name, got `" +& shown(t) +& "`")
+  | keywords.contains(word(t)):
+      fail(place(t), "`" +& word(t) +& "` is a keyword and cannot be a name")
+  | ~else: c.next()
+
+// -------------------------------------------------------- declarations
+
+// `stx` is the whole file, or #false if it is empty.
+fun parse_program(stx) :: Program:
+  let groups = if stx | (stx :: Syntax).unwrap_sequence() | []
+  let contracts:
+    for values(done :: List = []) (g: groups):
+      let c = parse_declaration(g)
+      let first = done.find(fun (d :: Contract): d.name == c.name && d.version == c.version)
+      when first
+      | fail(c.src.at, "duplicate contract `" +& c.name +& "` v" +& c.version
+                         +& first_at(first.src.at))
+      done.add(c)
+  Program(contracts)
+
+fun first_at(at :: Place) :: String:
+  " (first at " +& at.line +& ":" +& at.col +& ")"
+
+fun parse_declaration(g :: Syntax) :: Contract:
+  let c = cursor(g)
+  let is_closed = c.at_word("closed")
+  match c.word()
+  | "migrate" || "connect":
+      fail(c.start, "`" +& c.word() +& "` is not supported yet")
+  | "closed":
+      c.next()
+      expect_word(c, "contract")
+  | "contract": c.next()
+  | ~else: fail(c.start, "expected `contract`, `migrate` or `connect`")
+  let name = word(expect_name(c))
+  let version = parse_version(c)
+  let src = Src(c.start, name)
+  let sections = expect_groups(c, #'block, ":")
+  check_end(c)
+
+  let values(fields, rules):
+    for values(fields = #false, rules = #false) (s: sections):
+      let sc = cursor(s)
+      let which = sc.word()
+      unless which == "fields" || which == "rules"
+      | fail(sc.start, "expected `fields:` or `rules:`")
+      let earlier = if which == "fields" | fields | rules
+      when earlier
+      | fail(sc.start, "duplicate `" +& which +& ":` block" +& first_at(earlier[0]))
+      sc.next()
+      let section = [sc.start, expect_groups(sc, #'block, ":")]
+      check_end(sc)
+      if which == "fields"
+      | values(section, rules)
+      | values(fields, section)
+  unless fields
+  | fail(c.start, "contract `" +& name +& "` v" +& version +& " has no `fields:` block")
+  Contract(src, name, version, is_closed,
+           parse_fields(fields[1]), if rules | parse_rules(rules[1]) | [])
+
+// `v3` -> 3
+fun parse_version(c :: Cursor) :: Int:
+  let t = c.peek()
+  cond
+  | !t || groups_in(t, #'block): missing(c, "a version such as `v1`")
+  | ~else:
+      let w = word(t) || ""
+      let digits = if w.starts_with("v") | w.substring(1, w.length()) | ""
+      if only_digits(digits) && !digits.starts_with("0")
+      | c.next()
+        digits.to_int()
+      | fail(place(t), "expected a version such as `v1`")
+
+fun only_digits(s :: String) :: Boolean:
+  for values(ok = s != "") (ch: s):
+    ok && Char"0" <= ch && ch <= Char"9"
+
+// ------------------------------------------------------ fields and types
+
+fun parse_fields(groups :: List) :: List:
+  for values(done :: List = []) (g: groups):
+    let f = parse_field(g)
+    let first = done.find(fun (d :: Field): d.name == f.name)
+    when first
+    | fail(f.src.at, "duplicate field `" +& f.name +& "`" +& first_at(first.src.at))
+    done.add(f)
+
+fun parse_field(g :: Syntax) :: Field:
+  let c = cursor(g)
+  // `optional` is also allowed as a field's name: `optional: int`.
+  let is_optional = c.at_word("optional") && c.terms.length() > 1
+                      && !groups_in(c.terms[1], #'block)
+  when is_optional | c.next()
+  let name = expect_name(c)
+  let types = expect_groups(c, #'block, ":")
+  let src = Src(place(name), word(name))
+  match types
+  | [one]:
+      let tc = cursor(one)
+      let type = parse_type(tc, src, is_optional)
+      check_type_end(tc)
+      Field(src, word(name), is_optional, type)
+  | [_, extra, _, ...]:
+      fail(place(extra.unwrap_group()[0]), "a field can have only one type")
+
+fun check_type_end(c :: Cursor):
+  let t = c.peek()
+  when c.at_word("OR") | fail(place(t), "a field can have only one type")
+  when t | fail(place(t), "unexpected `" +& shown(t) +& "`")
+
+// `field` and `is_optional` describe the field the type belongs to.
+fun parse_type(c :: Cursor, field :: Src, is_optional :: Boolean) :: Type:
+  let t = c.peek()
+  unless t && !groups_in(t, #'block) | missing(c, "a type")
+  c.next()
+  let base:
+    match word(t)
+    | "int": TInt()
+    | "string": TString()
+    | "bool": TBool()
+    | "decimal": parse_decimal(c)
+    | "timestamp": parse_timestamp(c)
+    | "enum": parse_enum(c, t)
+    | "object": TObject(#false)
+    | "list": parse_list(c, field)
+    | ~else: fail(place(t), "unknown type `" +& shown(t) +& "`")
+  when (word(t) == "object" || word(t) == "list") && groups_in(c.peek(), #'braces)
+  | fail(place(t), "nested fields go on their own lines under `" +& word(t) +& ":`")
+
+  let is_nullable = c.at_word("?")
+  when is_nullable | c.next()
+  let nested = groups_in(c.peek(), #'block)
+  let type:
+    match [nested, base]
+    | [#false, _]: base
+    // `list:` with fields is a list of objects with those fields.
+    | [_, TObject(#false)]: TObject(parse_nested(c, t, field, is_optional, is_nullable))
+    | [_, TList(#false)]: TList(TObject(parse_nested(c, t, field, is_optional, is_nullable)))
+    | ~else: unexpected(c.peek())
+  if is_nullable | TNullable(type) | type
+
+// The fields under `list:` or `object:`, which `t` names. It must not be on
+// the same line as the field's name.
+fun parse_nested(c :: Cursor, t :: Syntax, field :: Src, is_optional :: Boolean,
+                 is_nullable :: Boolean) :: List:
+  when place(t).line == field.at.line
+  | fail(place(t), layout_message(field.text, is_optional, word(t), is_nullable))
+  parse_fields(expect_groups(c, #'block, ":"))
+
+// After `decimal`: nothing, or `(n)`.
+fun parse_decimal(c :: Cursor) :: Type:
+  let groups = groups_in(c.peek(), #'parens)
+  if !groups
+  | TDecimal(#false)
+  | let inner = inner_cursor(c.next(), groups)
+    let n = inner.peek()
+    unless n && only_digits(text(n))
+    | fail(if n | place(n) | inner.start, "`decimal` needs a whole number of digits")
+    inner.next()
+    check_end(inner)
+    TDecimal(text(n).to_int())
+
+// After `timestamp`: nothing, or `(assume "-05:00")`.
+fun parse_timestamp(c :: Cursor) :: Type:
+  let groups = groups_in(c.peek(), #'parens)
+  if !groups
+  | TTimestamp(#false)
+  | let inner = inner_cursor(c.next(), groups)
+    expect_word(inner, "assume")
+    let t = inner.peek()
+    unless t | missing(inner, "an offset such as `\"-05:00\"`")
+    unless is_offset(t.unwrap())
+    | fail(place(t), "`" +& shown(t) +& "` is not an offset such as `\"-05:00\"`")
+    inner.next()
+    check_end(inner)
+    TTimestamp(t.unwrap())
+
+// "+hh:mm" or "-hh:mm"
+fun is_offset(v) :: Boolean:
+  match v
+  | s :: String:
+      s.length() == 6 && (s.starts_with("+") || s.starts_with("-")) && s[3] == Char":"
+        && only_digits(s.substring(1, 3)) && only_digits(s.substring(4, 6))
+        && s.substring(1, 3).to_int() <= 23 && s.substring(4, 6).to_int() <= 59
+  | ~else: #false
+
+// After `enum`, whose term is `t`: `{"a", "b"}`.
+fun parse_enum(c :: Cursor, t :: Syntax) :: Type:
+  let groups = groups_in(c.peek(), #'braces)
+  unless groups | fail(place(t), "enum values go in braces: `enum {…}`")
+  when groups == [] | fail(place(t), "enum has no values")
+  c.next()
+  let choices:
+    for values(done :: List = []) (g: groups):
+      let vc = cursor(g)
+      let v = vc.next()
+      check_end(vc)
+      unless v.unwrap() is_a String
+      | fail(place(v), "enum values must be strings, got `" +& shown(v) +& "`")
+      when done.contains(v.unwrap())
+      | fail(place(v), "duplicate enum value `" +& shown(v) +& "`")
+      done.add(v.unwrap())
+  TEnum(choices)
+
+// After `list`: nothing, or `(T)`.
+fun parse_list(c :: Cursor, field :: Src) :: Type:
+  let groups = groups_in(c.peek(), #'parens)
+  if !groups
+  | TList(#false)
+  | let inner = inner_cursor(c.next(), groups)
+    let element = parse_type(inner, field, #false)
+    check_type_end(inner)
+    TList(element)
+
+// --------------------------------------------------------------- rules
+
+fun parse_rules(groups :: List) :: List:
+  for values(done :: List = []) (g: groups):
+    let r = parse_rule(g)
+    let first = r.name && done.find(fun (d :: Rule): d.name == r.name)
+    when first
+    | fail(r.src.at, "duplicate rule name `" +& r.name +& "`" +& first_at(first.src.at))
+    done.add(r)
+
+// A rule is named if it is one identifier and then a block.
+fun parse_rule(g :: Syntax) :: Rule:
+  let c = cursor(g)
+  let is_named = c.terms.length() == 2 && is_identifier(c.terms[0])
+                   && groups_in(c.terms[1], #'block) != #false
+  if is_named
+  | let name = word(expect_name(c))
+    Rule(Src(c.start, name), name, parse_lines(expect_groups(c, #'block, ":")))
+  | let body = parse_line(g)
+    Rule(body.src, #false, body)
+
+// Constraints on separate lines, joined with `AND`.
+fun parse_lines(groups :: List) :: Expr:
+  for values(left = #false) (g: groups):
+    let right = parse_line(g)
+    if left | And(left.src, left, right, #true) | right
+
+// One constraint on a line of its own.
+fun parse_line(g :: Syntax) :: Expr:
+  let c = cursor(g)
+  when ["AND", "OR", "THEN"].contains(c.word())
+  | fail(c.start, "unexpected `" +& c.word() +& "`; to continue a rule, "
+                    +& "end the previous line with `\\`")
+  let e = parse_constraint(c)
+  check_end(c)
+  e
+
+// ---------------------------------------------------------- constraints
+
+fun parse_constraint(c :: Cursor) :: Expr:
+  let from = c.i
+  match c.word()
+  | "IF":
+      c.next()
+      let cond = parse_or(c)
+      expect_word(c, "THEN")
+      let body = parse_constraint(c)
+      If(c.src(from), cond, body)
+  | "FOR":
+      c.next()
+      expect_word(c, "EACH")
+      let name = expect_name(c)
+      expect_word(c, "IN")
+      let list = expect_path(c)
+      let body = parse_lines(expect_groups(c, #'block, ":"))
+      ForEach(c.src(from), word(name), place(name), list, body)
+  | ~else: parse_or(c)
+
+fun parse_or(c :: Cursor) :: Expr:
+  let from = c.i
+  for values(left :: Expr = parse_and(c)) (_: 0..):
+    break_when !c.at_word("OR")
+    c.next()
+    let right = parse_and(c)
+    Or(c.src(from), left, right)
+
+fun parse_and(c :: Cursor) :: Expr:
+  let from = c.i
+  for values(left :: Expr = parse_not(c)) (_: 0..):
+    break_when !c.at_word("AND")
+    c.next()
+    let right = parse_not(c)
+    And(c.src(from), left, right, #false)
+
+fun parse_not(c :: Cursor) :: Expr:
+  let from = c.i
+  if c.at_word("NOT")
+  | c.next()
+    let arg = parse_not(c)
+    Not(c.src(from), arg)
+  | parse_comparison(c)
+
+fun parse_comparison(c :: Cursor) :: Expr:
+  let from = c.i
+  let left = parse_sum(c)
+  match c.word()
+  | "IS":
+      let path = as_path(left)
+      c.next()
+      parse_is(c, from, path)
+  | "IN":
+      let path = as_path(left)
+      let at = place(c.next())
+      let groups = expect_groups(c, #'braces, "{")
+      when groups == [] | fail(at, "`IN` has no values")
+      let choices = groups.map(parse_choice)
+      In(c.src(from), path, choices)
+  | "MATCHES":
+      let path = as_path(left)
+      c.next()
+      let t = c.peek()
+      unless t | missing(c, "a pattern in double quotes")
+      match t.unwrap()
+      | written :: String:
+          match parse_regex(written)
+          | why :: String: fail(place(t), "invalid pattern: " +& why)
+          | regex:
+              c.next()
+              Matches(c.src(from), path, written, regex)
+      | ~else: fail(place(t), "expected a pattern in double quotes, got `" +& shown(t) +& "`")
+  | ~else: parse_chain(c, from, left)
+
+// `a <= b <= c` is `a <= b AND b <= c`. `whole` is where the chain starts.
+fun parse_chain(c :: Cursor, whole :: Int, first :: Expr) :: Expr:
+  fun more(left :: Expr, from :: Int, so_far :: maybe(Expr)) :: Expr:
+    let op = c.word()
+    if !comparisons.contains(op)
+    | so_far || left
+    | c.next()
+      check_not_null(c, left, op)
+      let right_from = c.i
+      let right = parse_sum(c)
+      let link = Compare(c.src(from), op, left, right)
+      more(right, right_from, if so_far | And(c.src(whole), so_far, link, #false) | link)
+  more(first, whole, #false)
+
+// `m == null` is a natural mistake for `m IS NULL`.
+fun check_not_null(c :: Cursor, left :: Expr, op :: String):
+  let test = if op == "==" | "IS NULL" | "IS NOT NULL"
+  when (c.at_word("null") || c.at_word("NULL")) && left is_a Path
+         && (op == "==" || op == "!=")
+  | fail(place(c.peek()), "unexpected `" +& c.word() +& "`; use `"
+                            +& left.src.text +& " " +& test +& "`")
+
+// After `path IS`. Only NULL and MISSING are in the core.
+fun parse_is(c :: Cursor, from :: Int, path :: Path) :: Expr:
+  match c.word()
+  | "NULL":
+      c.next()
+      IsNull(c.src(from), path)
+  | "MISSING":
+      c.next()
+      IsMissing(c.src(from), path)
+  | "PRESENT":
+      c.next()
+      Not(c.src(from), IsMissing(c.src(from), path))
+  | "NOT":
+      c.next()
+      expect_word(c, "NULL")
+      Not(c.src(from), IsNull(c.src(from), path))
+  | ~else: missing(c, "`NULL`, `NOT NULL`, `MISSING` or `PRESENT`")
+
+// A literal in `IN {...}`.
+fun parse_choice(g :: Syntax) :: Expr:
+  let c = cursor(g)
+  let t = c.peek()
+  let is_literal = t.unwrap() is_a Number || t.unwrap() is_a String
+                     || c.at_word("true") || c.at_word("false") || c.at_word("-")
+  unless is_literal
+  | fail(place(t), "`IN` values must be literals, got `" +& collapse(text(g)) +& "`")
+  let v = parse_primary(c)
+  check_end(c)
+  v
+
+// ----------------------------------------------------- values and paths
+
+fun parse_sum(c :: Cursor) :: Expr:
+  let from = c.i
+  for values(left :: Expr = parse_product(c, parse_primary(c), from)) (_: 0..):
+    let sign = sign_of(c.peek())
+    break_when !c.at_word("+") && !c.at_word("-") && !sign
+    let right_from = c.i
+    let right:
+      if sign
+      | // Shrubbery reads `fee -5` as `fee` and then `-5`; it means `fee - 5`.
+        let t = c.next()
+        let digits = text(t).substring(1, text(t).length())
+        Num(Src(shift(place(t), 1), digits), exact_number(t, digits))
+      | c.next()
+        parse_primary(c)
+    let op = sign || word(c.terms[right_from])
+    let product = parse_product(c, right, if sign | right_from | right_from + 1)
+    Arith(c.src(from), op, left, product)
+
+// "+" or "-" if `t` is a number written with that sign, else #false.
+fun sign_of(t :: maybe(Syntax)) :: maybe(String):
+  cond
+  | !t || !(t.unwrap() is_a Number): #false
+  | text(t).starts_with("-"): "-"
+  | text(t).starts_with("+"): "+"
+  | ~else: #false
+
+// The rest of a product whose first factor, read at term `from`, is `first`.
+fun parse_product(c :: Cursor, first :: Expr, from :: Int) :: Expr:
+  for values(left :: Expr = first) (_: 0..):
+    break_when !c.at_word("*")
+    c.next()
+    let right = parse_primary(c)
+    Arith(c.src(from), "*", left, right)
+
+fun parse_primary(c :: Cursor) :: Expr:
+  let from = c.i
+  let t = c.peek()
+  unless t | missing(c, "an expression")
+  let inside = groups_in(t, #'parens)
+  match t.unwrap()
+  | _ :: Number:
+      c.next()
+      Num(c.src(from), exact_number(t, text(t)))
+  | s :: String:
+      c.next()
+      Str(c.src(from), s)
+  | ~else:
+      cond
+      | inside:
+          let inner = inner_cursor(c.next(), inside)
+          let e = parse_constraint(inner)
+          check_end(inner)
+          e
+      | groups_in(t, #'block): missing(c, "an expression")
+      | !word(t): unexpected(t)
+      | ~else: parse_word(c, t, from)
+
+// A primary that starts with the identifier or operator `t`.
+fun parse_word(c :: Cursor, t :: Syntax, from :: Int) :: Expr:
+  match word(t)
+  | "true" || "false":
+      c.next()
+      Bool(c.src(from), word(t) == "true")
+  | "-":
+      c.next()
+      let n = c.peek()
+      cond
+      | !n: missing(c, "a number after `-`")
+      | !(n.unwrap() is_a Number): fail(place(n), "expected a number after `-`")
+      | ~else:
+          c.next()
+          Num(c.src(from), - exact_number(n, text(n)))
+  | "SUM":
+      c.next()
+      parse_total(c, from)
+  | "COUNT":
+      c.next()
+      let inner = inner_brackets(c)
+      let list = expect_path(inner)
+      check_end(inner)
+      Count(c.src(from), list)
+  | "EXACTLY":
+      c.next()
+      expect_word(c, "ONE")
+      let of = expect_word(c, "OF")
+      let groups = expect_groups(c, #'braces, "{")
+      when groups == [] | fail(place(of), "`EXACTLY ONE OF` has no fields")
+      let paths:
+        for List (g: groups):
+          let pc = cursor(g)
+          let p = expect_path(pc)
+          check_end(pc)
+          p
+      ExactlyOne(c.src(from), paths)
+  | "IF" || "FOR" || "NOT" || "null" || "NULL": unexpected(t)
+  | w:
+      let names_something = is_identifier(t) && !keywords.contains(w)
+      cond
+      | names_something: expect_path(c)
+      | from == 0: unexpected(t)
+      | ~else: missing(c, "an expression")
+
+// The cursor inside the `(...)` that must come next.
+fun inner_brackets(c :: Cursor) :: Cursor:
+  let t = c.peek()
+  inner_cursor(t || c.terms[c.i - 1], expect_groups(c, #'parens, "("))
+
+// After `SUM`: `(x IN list WHERE cond: body)`. Without `WHERE`, cond is true.
+fun parse_total(c :: Cursor, from :: Int) :: Expr:
+  let inner = inner_brackets(c)
+  let name = expect_name(inner)
+  expect_word(inner, "IN")
+  let list = expect_path(inner)
+  let cond:
+    if inner.at_word("WHERE")
+    | inner.next()
+      parse_or(inner)
+    | Bool(list.src, #true)
+  let body:
+    match expect_groups(inner, #'block, ":")
+    | [one]: parse_line(one)
+    | [_, extra, _, ...]: unexpected(extra.unwrap_group()[0])
+  Sum(c.src(from), word(name), place(name), list, cond, body)
+
+// `items` or `card.last4`
+fun expect_path(c :: Cursor) :: Path:
+  let from = c.i
+  let t = c.peek()
+  unless t && !groups_in(t, #'block) | missing(c, "a field")
+  unless is_identifier(t) | fail(place(t), "expected a field, got `" +& shown(t) +& "`")
+  let values(names, places):
+    for values(names = [word(expect_name(c))], places = [place(t)]) (_: 0..):
+      break_when !c.at_word(".")
+      c.next()
+      let name = expect_name(c)
+      values(names.add(word(name)), places.add(place(name)))
+  Path(c.src(from), names, places)
+
+// IS, IN and MATCHES apply to a field, not to any expression.
+fun as_path(e :: Expr) :: Path:
+  match e
+  | p :: Path: p
+  | ~else: fail(e.src.at, "expected a field, got `" +& e.src.text +& "`")
+
+// The exact value of the number `t`, written `digits` (12.34 -> 617/50).
+// Shrubbery reads numbers as floats, so the text is read again here, in the
+// same form as JSON's numbers.
+fun exact_number(t :: Syntax, digits :: String):
+  let negative = digits.starts_with("-")
+  let signed = negative || digits.starts_with("+")
+  let body = (if signed | digits.substring(1, digits.length()) | digits).downcase()
+  let values(mantissa, exponent) = split_at(body, "e")
+  let values(whole, fraction) = split_at(mantissa, ".")
+  let exponent_digits:
+    if exponent && (exponent.starts_with("-") || exponent.starts_with("+"))
+    | exponent.substring(1, exponent.length())
+    | exponent
+  unless only_digits(whole) && (!fraction || only_digits(fraction))
+           && (!exponent || only_digits(exponent_digits))
+  | fail(place(t), "malformed number `" +& text(t) +& "`")
+  let power = if !exponent | 0 | exponent_digits.to_int()
+                                   * (if exponent.starts_with("-") | -1 | 1)
+  when math.abs(power) > exponent_limit
+  | fail(place(t), "exponent too large (limit " +& exponent_limit +& ")")
+  let places = if fraction | fraction.length() | 0
+  let value = (whole +& (fraction || "")).to_int() * 10 ** (power - places)
+  if negative | - value | value
+
+// "12.34" split at "." -> "12" and "34"; without the separator, #false second.
+fun split_at(s :: String, separator :: String):
+  let i = s.find(separator)
+  if i
+  | values(s.substring(0, i), s.substring(i + 1, s.length()))
+  | values(s, #false)

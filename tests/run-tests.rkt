@@ -27,6 +27,17 @@
 ;;                    path `.` is the whole document
 ;;   A missing expectation, a malformed line or an empty folder fails.
 ;;
+;;   tests/spec/programs/stage1/ (the user's) and tests/programs/stage1/
+;;   (the agent's), alike:
+;;     ok/X.rhm       must desugar to the core in X.expected, compared as
+;;                    Racket values, and pass the type checker
+;;     error/X.rhm    must be rejected with exactly the message in
+;;                    X.expected-error (one newline at its end is ignored)
+;;   The parser and checker are called directly, since compiling takes about
+;;   half a second per program. The user's programs also go through
+;;   `raco make`, in a temporary folder. A stage folder this runner does not
+;;   know fails, so no test is skipped silently.
+;;
 ;; A program X.rhm may have an X.env file of NAME=VALUE lines, set while
 ;; compiling and running it; `$TESTS` in a value is this directory (used
 ;; to point COVENANT_Z3 at a fake z3 in tests/fixtures).
@@ -41,8 +52,11 @@
 ;; Each program runs in its own process. Exits 1 if anything failed.
 
 (require racket/system racket/port racket/string racket/list racket/file
-         racket/runtime-path racket/path
-         covenant/json)
+         racket/runtime-path racket/path racket/pretty
+         covenant/json covenant/read
+         (only-in (lib "covenant/parse.rhm") parse_program)
+         (only-in (lib "covenant/types.rhm") check_program)
+         (only-in (lib "covenant/core.rhm") core_datum))
 
 (define-runtime-path here ".")
 
@@ -242,7 +256,7 @@
   (define expected
     (and (file-exists? expected-file)
          (with-handlers ([exn:fail:read? (lambda (_) '())])
-           (call-with-input-file expected-file (lambda (in) (port->list read in))))))
+           (call-with-input-file* expected-file (lambda (in) (port->list read in))))))
   (cond
     [(not expected) (fail! name (format "missing ~a" (short expected-file)))]
     [(not (= (length expected) 1))
@@ -308,6 +322,94 @@
   (if (file-exists? positions)
       (check-json-positions (build-path here dir) positions)
       (fail! (format "tests/~a/positions.txt" dir) "missing")))
+
+;; ----- stage 1: the parser and the type checker -----
+
+;; The one Racket value in f's X.expected; else reports why not and gives #f.
+(define (expected-core f)
+  (define file (with-ext f #".expected"))
+  (define found
+    (and (file-exists? file)
+         (with-handlers ([exn:fail:read? (lambda (_) '())])
+           (call-with-input-file* file (lambda (in) (port->list read in))))))
+  (cond
+    [(not found) (fail! (short f) (format "missing ~a" (short file))) #f]
+    [(not (= (length found) 1))
+     (fail! (short f) (format "~a must hold exactly one program" (short file))) #f]
+    [else (car found)]))
+
+;; The text of f's X.expected-error, without its final newline, or #f.
+(define (expected-error f)
+  (define file (with-ext f #".expected-error"))
+  (cond
+    [(file-exists? file) (regexp-replace #rx"\r?\n$" (file->string file) "")]
+    [else (fail! (short f) (format "missing ~a" (short file))) #f]))
+
+;; -> 'ok and the core, 'rejected and the message, or 'crashed and why
+(define (front-end f)
+  (define-values (_dir name _d?) (split-path f))
+  (with-handlers ([exn:fail:user? (lambda (e) (values 'rejected (exn-message e)))]
+                  [exn:fail? (lambda (e) (values 'crashed (exn-message e)))])
+    (define program (parse_program (read_file f (path->string name))))
+    (define core (core_datum program))
+    (check_program program)
+    (values 'ok core)))
+
+(define (check-core f)
+  (define expected (expected-core f))
+  (when expected
+    (define-values (kind got) (front-end f))
+    (cond
+      [(not (eq? kind 'ok)) (fail! (short f) (format "should be accepted, but ~a:\n~a" kind got))]
+      [(equal? got expected) (pass! (short f))]
+      [else (fail! (short f) (format "expected:\n~a\ngot:\n~a"
+                                     (pretty-format expected) (pretty-format got)))])))
+
+(define (check-rejected f)
+  (define expected (expected-error f))
+  (when expected
+    (define-values (kind got) (front-end f))
+    (cond
+      [(eq? kind 'ok) (fail! (short f) "should be rejected, but was accepted")]
+      [(eq? kind 'crashed) (fail! (short f) (string-append "crashed:\n" got))]
+      [(string=? got expected) (pass! (short f))]
+      [else (fail! (short f) (format "expected:\n~a\ngot:\n~a" expected got))])))
+
+;; Compiles a copy of f, so that nothing is written next to the original.
+(define (check-compiled f ok-expected?)
+  (define name (string-append (short f) " (raco make)"))
+  (define dir (make-temporary-directory "covenant-test-~a"))
+  (define-values (_dir base _d?) (split-path f))
+  (copy-file f (build-path dir base))
+  (define-values (made? out err)
+    (parameterize ([current-directory dir]) (run raco "make" (path->string base))))
+  (delete-directory/files dir)
+  (define wanted (if ok-expected? "" (expected-error f)))
+  (when wanted
+    (cond
+      [(not (eq? made? ok-expected?))
+       (fail! name (format "~a:\n~a" (if made? "compiled" "did not compile") err))]
+      [(string=? (regexp-replace #rx"\n$" (string-append out err) "") wanted) (pass! name)]
+      [else (fail! name (format "expected:\n~a\ngot:\n~a" wanted (string-append out err)))])))
+
+(for ([dir (in-list '("spec/programs" "programs"))]
+      [compile-too? (in-list '(#t #f))])
+  (for ([d (in-list (directory-list (build-path here dir)))]
+        #:when (directory-exists? (build-path here dir d))
+        #:unless (member (path->string d) '("stage1" "pass" "fail" "runfail")))
+    (fail! (format "tests/~a/~a" dir d) "the runner does not know how to check this folder"))
+  (for ([sub (in-list '("ok" "error"))]
+        [check (in-list (list check-core check-rejected))]
+        [ext (in-list '(#".expected" #".expected-error"))])
+    (define where (format "~a/stage1/~a" dir sub))
+    (define files (files-in where #".rhm"))
+    (when (null? files) (fail! (string-append "tests/" where) "no .rhm files here"))
+    (for ([f (in-list files)])
+      (check f)
+      (when compile-too? (check-compiled f (string=? sub "ok"))))
+    (for ([e (in-list (files-in where ext))]
+          #:unless (file-exists? (with-ext e #".rhm")))
+      (fail! (short e) "has no program next to it"))))
 
 ;; ----- programs that must work -----
 (for ([f (in-list (files-in "programs/pass" #".rhm"))])

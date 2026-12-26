@@ -1,0 +1,1 @@
+rule-tags-eq-bare.rhm:23:5: `tags == bare`: cannot compare lists

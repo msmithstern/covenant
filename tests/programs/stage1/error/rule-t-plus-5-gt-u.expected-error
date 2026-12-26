@@ -1,0 +1,1 @@
+rule-t-plus-5-gt-u.rhm:23:5: `t + 5`: cannot apply `+` to timestamp and int

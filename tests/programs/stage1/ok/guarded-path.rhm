@@ -1,0 +1,21 @@
+#lang covenant
+contract T v1:
+  fields:
+    n: int
+    m: int?
+    optional o: int
+    optional z: int?
+    d: decimal
+    s: string
+    b: bool
+    e: enum {"a", "b"}
+    tags: list(string)
+    card:
+      object?:
+        last4: string
+    items:
+      list:
+        price: int
+        note: string?
+  rules:
+    card IS NOT NULL AND card.last4 == "a"

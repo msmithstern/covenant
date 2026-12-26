@@ -1,0 +1,11 @@
+#lang covenant
+contract T v1:
+  fields:
+    items:
+      list:
+        sku: string
+        price: int
+    optional card:
+      object?:
+        brand: string
+    tags: list(string)

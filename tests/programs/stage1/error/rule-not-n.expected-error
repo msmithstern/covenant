@@ -1,0 +1,1 @@
+rule-not-n.rhm:23:9: `n` is int, but `NOT` needs bool

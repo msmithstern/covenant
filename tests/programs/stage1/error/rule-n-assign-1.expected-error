@@ -1,0 +1,1 @@
+rule-n-assign-1.rhm:23:7: unexpected `=`; use `==` to compare

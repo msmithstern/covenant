@@ -1,0 +1,1 @@
+rule-n-plus-1-is-null.rhm:23:5: expected a field, got `n + 1`

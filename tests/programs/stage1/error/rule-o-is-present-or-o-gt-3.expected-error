@@ -1,0 +1,1 @@
+rule-o-is-present-or-o-gt-3.rhm:23:21: `o` may be missing; a check joined with `OR` does not protect it, use `AND`

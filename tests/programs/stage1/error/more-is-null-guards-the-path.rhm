@@ -1,0 +1,8 @@
+#lang covenant
+contract T v1:
+  fields:
+    box:
+      object?:
+        w: int?
+  rules:
+    box.w IS NULL

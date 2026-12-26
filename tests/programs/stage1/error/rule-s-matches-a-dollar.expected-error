@@ -1,0 +1,1 @@
+rule-s-matches-a-dollar.rhm:23:15: invalid pattern: remove `$`; patterns already match the whole value

@@ -1,0 +1,23 @@
+#lang covenant
+contract T v1:
+  fields:
+    n: int
+    m: int?
+    optional o: int
+    s: string
+    b: bool
+    t: timestamp
+    u: timestamp
+    e: enum {"a", "b"}
+    raw: object
+    bare: list
+    tags: list(string)
+    box:
+      object:
+        w: int
+    items:
+      list:
+        price: int
+        note: string?
+  rules:
+    s MATCHES "a^b"

@@ -1,0 +1,1 @@
+rule-for-each-x-in-items-x-note-eq-a.rhm:23:26: `x.note` may be null; check `x.note IS NOT NULL` first

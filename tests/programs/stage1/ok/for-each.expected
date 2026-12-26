@@ -1,0 +1,20 @@
+(program
+ (contract T 1 open
+  (fields
+   (field n required int)
+   (field m required (nullable int))
+   (field o optional int)
+   (field z optional (nullable int))
+   (field d required decimal)
+   (field s required string)
+   (field b required bool)
+   (field e required (enum "a" "b"))
+   (field tags required (list string))
+   (field card required (nullable (object (field last4 required string))))
+   (field items required (list (object (field price required int)
+                                       (field note required (nullable string))))))
+  (rules
+   (rule #f (for-each x (path items) (and (> (path x price) 0) (not (is-null (path x note))))))
+   (rule #f (for-each x (path items) (and (not (is-null (path x note))) (== (path x note) "a"))))
+   (rule #f (for-each x (path items) (for-each y (path tags) (and (> (path x price) 0) (== (path y) "a")))))
+   (rule #f (for-each x (path tags) (!= (path x) ""))))))

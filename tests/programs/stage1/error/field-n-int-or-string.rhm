@@ -1,0 +1,4 @@
+#lang covenant
+contract T v1:
+  fields:
+    n: int OR string

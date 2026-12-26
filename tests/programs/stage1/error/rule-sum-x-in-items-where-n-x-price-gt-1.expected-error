@@ -1,0 +1,1 @@
+rule-sum-x-in-items-where-n-x-price-gt-1.rhm:23:26: `n` is int, but `WHERE` needs bool

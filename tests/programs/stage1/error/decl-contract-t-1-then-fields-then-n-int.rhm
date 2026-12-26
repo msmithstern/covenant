@@ -1,0 +1,4 @@
+#lang covenant
+contract T 1:
+  fields:
+    n: int

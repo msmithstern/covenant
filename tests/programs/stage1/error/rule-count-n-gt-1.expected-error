@@ -1,0 +1,1 @@
+rule-count-n-gt-1.rhm:23:11: `n` is int, but `COUNT` needs list

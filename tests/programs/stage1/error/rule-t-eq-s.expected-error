@@ -1,0 +1,1 @@
+rule-t-eq-s.rhm:23:5: `t == s`: cannot compare timestamp with string

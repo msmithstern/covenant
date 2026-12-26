@@ -1,0 +1,1 @@
+more-bool-has-no-order.rhm:23:5: `b < b`: bool has no order

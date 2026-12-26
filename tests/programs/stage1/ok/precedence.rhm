@@ -1,0 +1,26 @@
+#lang covenant
+contract T v1:
+  fields:
+    n: int
+    m: int?
+    optional o: int
+    optional z: int?
+    d: decimal
+    s: string
+    b: bool
+    e: enum {"a", "b"}
+    tags: list(string)
+    card:
+      object?:
+        last4: string
+    items:
+      list:
+        price: int
+        note: string?
+  rules:
+    NOT b OR b AND n + 2 * 3 > 1
+    NOT n > 1
+    (b OR b) AND b
+    IF b THEN b OR b
+    IF b THEN IF b THEN b
+    b AND (IF b THEN b)

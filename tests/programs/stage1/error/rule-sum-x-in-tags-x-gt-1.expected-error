@@ -1,0 +1,1 @@
+rule-sum-x-in-tags-x-gt-1.rhm:23:20: `x` is string, but `SUM` needs a number

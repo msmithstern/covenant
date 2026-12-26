@@ -1,0 +1,11 @@
+#lang covenant
+closed contract A v12:
+  fields:
+    n: int
+
+// no rules in A
+contract A v2:
+  fields:
+    optional: string
+  rules:
+    optional == "x"

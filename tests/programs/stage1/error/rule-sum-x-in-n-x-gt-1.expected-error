@@ -1,0 +1,1 @@
+rule-sum-x-in-n-x-gt-1.rhm:23:14: `n` is int, but `SUM` needs list

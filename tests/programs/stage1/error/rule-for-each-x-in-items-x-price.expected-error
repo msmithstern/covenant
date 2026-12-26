@@ -1,0 +1,1 @@
+rule-for-each-x-in-items-x-price.rhm:23:26: `x.price` is int, but a rule must be bool

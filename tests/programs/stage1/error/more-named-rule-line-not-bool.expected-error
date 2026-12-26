@@ -1,0 +1,1 @@
+more-named-rule-line-not-bool.rhm:24:7: `n + 1` is int, but a rule must be bool

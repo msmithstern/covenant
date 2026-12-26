@@ -36,25 +36,29 @@
   (bad "#lang covenant is not installed. Run:  make setup"))
 (ok "#lang covenant is installed")
 
-;; 4. End to end: a small program must compile.
-;; TODO: once Covenant has a static check, replace this with a probe that
-;; must FAIL to compile with a known error (as Tally's did), which proves
-;; the checks run at compile time.
+;; 4. End to end: a program with a type error must fail to compile, with
+;; exactly the right message. This shows that the checks run at compile time.
 (define (beside-racket name)
   (let-values ([(dir _n _d?) (split-path (find-system-path 'exec-file))])
-    (define p (build-path (if (path? dir) dir (current-directory)) name))
+    (define p (path->complete-path (build-path (if (path? dir) dir (current-directory)) name)))
     (if (file-exists? p) p (find-executable-path name))))
 (define tmp (make-temporary-file "covenant-setup-~a" 'directory))
 (define probe (build-path tmp "probe.rhm"))
 (call-with-output-file probe
-  (lambda (o) (display "#lang covenant\ncontract Probe\n" o)))
+  (lambda (o)
+    (display "#lang covenant\ncontract Probe v1:\n  fields:\n    n: int?\n  rules:\n    n > 3\n" o)))
+(define expected "probe.rhm:6:5: `n` may be null; check `n IS NOT NULL` first")
 (define err (open-output-string))
+(define raco (beside-racket "raco"))
 (define compiled?
-  (parameterize ([current-error-port err] [current-output-port (open-output-nowhere)])
-    (system* (beside-racket "raco") "make" (path->string probe))))
+  (parameterize ([current-error-port err] [current-output-port (open-output-nowhere)]
+                 [current-directory tmp])
+    (system* raco "make" "probe.rhm")))
 (delete-directory/files tmp)
-(if compiled?
-    (ok "a #lang covenant program compiles")
-    (bad "a #lang covenant program did not compile:\n~a" (get-output-string err)))
+(define got (string-trim (get-output-string err)))
+(cond
+  [compiled? (bad "a #lang covenant program with a type error compiled")]
+  [(string=? got expected) (ok "a type error is caught at compile time")]
+  [else (bad "expected the error:\n~a\ngot:\n~a" expected got)])
 
 (printf "\nAll set.\n")

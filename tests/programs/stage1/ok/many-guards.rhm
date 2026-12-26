@@ -1,0 +1,24 @@
+#lang covenant
+contract T v1:
+  fields:
+    n: int
+    m: int?
+    optional o: int
+    optional z: int?
+    d: decimal
+    s: string
+    b: bool
+    e: enum {"a", "b"}
+    tags: list(string)
+    card:
+      object?:
+        last4: string
+    items:
+      list:
+        price: int
+        note: string?
+  rules:
+    IF m IS NOT NULL AND o IS PRESENT THEN m > o
+    IF b THEN m IS NOT NULL AND m > 3
+    IF m IS NOT NULL THEN b AND m > 3
+    IF m IS NOT NULL THEN (b OR m > 3)

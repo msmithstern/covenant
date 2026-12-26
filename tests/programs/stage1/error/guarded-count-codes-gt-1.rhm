@@ -1,0 +1,14 @@
+#lang covenant
+contract T v1:
+  fields:
+    card:
+      object?:
+        last4: string
+    optional addr:
+      object:
+        city: string
+    tags: list(string)?
+    optional codes: list(int)
+    blob: object?
+  rules:
+    COUNT(codes) > 1

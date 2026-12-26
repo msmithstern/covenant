@@ -1,0 +1,21 @@
+(program
+ (contract T 1 open
+  (fields
+   (field n required int)
+   (field m required (nullable int))
+   (field o optional int)
+   (field z optional (nullable int))
+   (field d required decimal)
+   (field s required string)
+   (field b required bool)
+   (field e required (enum "a" "b"))
+   (field tags required (list string))
+   (field card required (nullable (object (field last4 required string))))
+   (field items required (list (object (field price required int)
+                                       (field note required (nullable string))))))
+  (rules
+   (rule #f (> (- (- (path n) 1) 2) 0))
+   (rule #f (> (- (path n) (- 1 2)) 0))
+   (rule #f (> (* (* (path n) 2) 3) 0))
+   (rule #f (and (and (path b) (path b)) (path b)))
+   (rule #f (or (or (path b) (path b)) (path b))))))

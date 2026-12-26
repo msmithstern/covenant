@@ -1,0 +1,4 @@
+more-layout-optional-nullable.rhm:4:20: `object?:` must be on its own line, with its fields indented below it:
+  optional card:
+    object?:
+      ...

@@ -1,0 +1,1 @@
+rule-o-gt-3.rhm:23:5: `o` may be missing; check `o IS PRESENT` first

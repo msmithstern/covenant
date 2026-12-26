@@ -1,0 +1,1 @@
+rule-n-in-m.rhm:23:11: `IN` values must be literals, got `m`

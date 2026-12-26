@@ -1,0 +1,1 @@
+rule-n-and-b.rhm:23:5: `n` is int, but `AND` needs bool

@@ -1,0 +1,1 @@
+guarded-sum-x-in-tags-1-gt-1.rhm:14:14: `tags` may be null; check `tags IS NOT NULL` first

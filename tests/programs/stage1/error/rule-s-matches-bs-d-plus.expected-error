@@ -1,0 +1,1 @@
+rule-s-matches-bs-d-plus.rhm:23:15: unknown escape `\d` in a string; write `\\d`

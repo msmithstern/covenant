@@ -1,0 +1,1 @@
+more-exactly-one-of-guards-the-path.rhm:14:21: `card` may be null; check `card IS NOT NULL` first

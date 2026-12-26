@@ -1,0 +1,1 @@
+rule-for-each-x-in-bare-x-gt-1.rhm:23:19: `bare` does not declare the type of its elements

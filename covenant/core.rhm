@@ -1,0 +1,151 @@
+#lang rhombus
+
+// The core language: what the parser produces, and the only thing the
+// type checker, the validator, the Z3 encoding and the Lean model see.
+//
+// Every node starts with a `Src`, which says where it was written and how,
+// for error messages. `core_datum` prints a program in the core notation
+// of CLAUDE.md (without the `Src`s).
+
+export:
+  Place Src
+  Program Contract Field Rule
+  Type TInt TDecimal TString TBool TTimestamp TEnum TObject TList TNullable
+  Expr Num Str Bool Path Arith Compare And Or Not If
+  IsNull IsMissing In Matches ExactlyOne ForEach Sum Count
+  type_name
+  core_datum
+
+// A position in a file; lines and columns count from 1.
+class Place(source, line :: Int, col :: Int)
+
+// Where something starts, and its text as written (spaces collapsed).
+class Src(at :: Place, text :: String)
+
+class Program(contracts :: List)
+class Contract(src :: Src, name :: String, version :: Int, is_closed :: Boolean,
+               fields :: List, rules :: List)
+class Field(src :: Src, name :: String, is_optional :: Boolean, type)
+class Rule(src :: Src, name :: maybe(String), body)
+
+// ------------------------------------------------------------- types
+
+class Type(): nonfinal
+class TInt(): extends Type
+// digits: the most digits allowed after the point, or #false
+class TDecimal(digits :: maybe(Int)): extends Type
+class TString(): extends Type
+class TBool(): extends Type
+// offset: the zone assumed for values without one, or #false
+class TTimestamp(offset :: maybe(String)): extends Type
+class TEnum(choices :: List): extends Type
+// fields: a list of Fields, or #false for a plain `object`
+class TObject(fields :: maybe(List)): extends Type
+// element: the type of the elements, or #false for a plain `list`
+class TList(element :: maybe(Type)): extends Type
+class TNullable(type :: Type): extends Type
+
+// A type's name in error messages.
+fun type_name(t :: Type) :: String:
+  match t
+  | TInt(): "int"
+  | TDecimal(#false): "decimal"
+  | TDecimal(n): "decimal(" +& n +& ")"
+  | TString(): "string"
+  | TBool(): "bool"
+  | TTimestamp(_): "timestamp"
+  | TEnum(_): "enum"
+  | TObject(_): "object"
+  | TList(_): "list"
+  | TNullable(inner): type_name(inner) +& "?"
+
+// ------------------------------------------------------- expressions
+
+// Rules and the values inside them are all `Expr`s; the type checker makes
+// sure that each one is used where its type fits.
+class Expr(src :: Src): nonfinal
+
+class Num(value): extends Expr                 // exact: 12.34 is 617/50
+class Str(value :: String): extends Expr
+class Bool(value :: Boolean): extends Expr
+// `items.price`: the names, and the place of each
+class Path(names :: List, places :: List): extends Expr
+
+class Arith(op :: String, left :: Expr, right :: Expr): extends Expr    // + - *
+class Compare(op :: String, left :: Expr, right :: Expr): extends Expr  // == != < <= > >=
+
+// from_lines: joins rules written on separate lines, so the user wrote no
+// `AND`. It changes only the wording of errors.
+class And(left :: Expr, right :: Expr, from_lines :: Boolean): extends Expr
+class Or(left :: Expr, right :: Expr): extends Expr
+class Not(arg :: Expr): extends Expr
+class If(cond :: Expr, body :: Expr): extends Expr
+
+class IsNull(path :: Path): extends Expr
+class IsMissing(path :: Path): extends Expr
+class In(path :: Path, choices :: List): extends Expr
+// written: the pattern as text; regex: its parsed form (regex.rhm)
+class Matches(path :: Path, written :: String, regex): extends Expr
+class ExactlyOne(paths :: List): extends Expr
+
+// `name` stands for each element of `list` inside `body` (and `cond`).
+class ForEach(name :: String, name_at :: Place, list :: Path, body :: Expr): extends Expr
+class Sum(name :: String, name_at :: Place, list :: Path, cond :: Expr, body :: Expr): extends Expr
+class Count(list :: Path): extends Expr
+
+// ---------------------------------------------------- core notation
+
+// The program as Racket data. Rhombus lists are not Racket lists, so this
+// is the one place that converts them (to `PairList`s).
+fun core_datum(p :: Program) :: PairList:
+  form("program", p.contracts.map(contract_datum))
+
+fun form(name :: String, parts :: List) :: PairList:
+  PairList.cons(Symbol.from_string(name), PairList[& parts])
+
+fun contract_datum(c :: Contract):
+  form("contract", [Symbol.from_string(c.name), c.version,
+                    if c.is_closed | #'closed | #'open,
+                    form("fields", c.fields.map(field_datum)),
+                    form("rules", c.rules.map(rule_datum))])
+
+fun field_datum(f :: Field):
+  form("field", [Symbol.from_string(f.name),
+                 if f.is_optional | #'optional | #'required,
+                 type_datum(f.type)])
+
+fun rule_datum(r :: Rule):
+  form("rule", [r.name && Symbol.from_string(r.name), expr_datum(r.body)])
+
+fun type_datum(t :: Type):
+  match t
+  | TDecimal(n) when n: form("decimal", [n])
+  | TTimestamp(offset) when offset: form("timestamp", [offset])
+  | TEnum(choices): form("enum", choices)
+  | TObject(fields) when fields: form("object", fields.map(field_datum))
+  | TList(element) when element: form("list", [type_datum(element)])
+  | TNullable(inner): form("nullable", [type_datum(inner)])
+  | ~else: Symbol.from_string(type_name(t))
+
+fun expr_datum(e :: Expr):
+  match e
+  | Num(_, v): v
+  | Str(_, v): v
+  | Bool(_, v): v
+  | Path(_, names, _): form("path", names.map(Symbol.from_string))
+  | Arith(_, op, l, r): form(op, [expr_datum(l), expr_datum(r)])
+  | Compare(_, op, l, r): form(op, [expr_datum(l), expr_datum(r)])
+  | And(_, l, r, _): form("and", [expr_datum(l), expr_datum(r)])
+  | Or(_, l, r): form("or", [expr_datum(l), expr_datum(r)])
+  | Not(_, a): form("not", [expr_datum(a)])
+  | If(_, c, b): form("if", [expr_datum(c), expr_datum(b)])
+  | IsNull(_, p): form("is-null", [expr_datum(p)])
+  | IsMissing(_, p): form("is-missing", [expr_datum(p)])
+  | In(_, p, choices): form("in", [expr_datum(p), & choices.map(expr_datum)])
+  | Matches(_, p, written, _): form("matches", [expr_datum(p), written])
+  | ExactlyOne(_, paths): form("exactly-one", paths.map(expr_datum))
+  | ForEach(_, name, _, l, body):
+      form("for-each", [Symbol.from_string(name), expr_datum(l), expr_datum(body)])
+  | Sum(_, name, _, l, c, body):
+      form("sum", [Symbol.from_string(name), expr_datum(l), expr_datum(c), expr_datum(body)])
+  | Count(_, l): form("count", [expr_datum(l)])

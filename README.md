@@ -53,6 +53,10 @@ The type checker makes sure that fields that may be null or missing are checked 
 - `tests/programs/stage1/`: programs that must be accepted, with their core, and programs that must be rejected, with the exact message.
 - `tests/unit/`: unit tests, including 500 random JSON trees written out and read back, and valid programs damaged at random, which must never crash the checker.
 
+## Known limitations
+
+- Validation, which is not built yet, will show payload values in its error messages. Those values may be private, so treat the messages like the payloads themselves.
+
 ## More
 
 - `docs/approved-proposal.md`: the original proposal. `DEVIATIONS.md`: where Covenant differs from it.

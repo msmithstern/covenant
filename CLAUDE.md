@@ -54,6 +54,7 @@ tests/
     programs/stage1/  one folder per stage
       ok/             NAME.rhm + NAME.expected: the desugared core, compared as Racket values
       error/          NAME.rhm + NAME.expected-error: the exact message
+    programs/stage2/CONTRACT/  contract.rhm, ok/ and error/ payloads (see Stage 2 validation)
   json/          the agent's JSON tests, same layout as spec/json/
   unit/          unit tests (raco test)
   programs/stage1/  the agent's programs, same layout as spec/programs/stage1/
@@ -166,7 +167,8 @@ Notation: `p` field path, `x` bound name, `l` list, `e` expression, `c` constrai
 - `list:` with fields → a list of objects with those fields
 
 ## Semantics
-- **Open vs closed:** contracts are open by default (extra fields are allowed and ignored). A `closed` contract rejects fields it does not list.
+- **Open vs closed:** contracts are open by default (extra fields are allowed and ignored). A `closed` contract rejects fields it does not list. `closed` applies to every nested object that lists its fields, including objects inside lists; plain `object` and `list` stay unrestricted (decided 2026-12-27).
+- **Validation runs in two steps** (decided 2026-12-27). First the fields are checked (missing, null, wrong type, extra) and every problem is reported. Only if there are none do the rules run, and every rule that fails is reported. Errors are ordered by position in the payload.
 - **Null vs missing are distinct.** `"x": null` is null; leaving `x` out is missing.
 - **Strict typing of null/missing.** Using a field that may be null or missing is a type error unless guarded. Guards narrow the type:
   - inside `THEN` of `IF p IS NOT NULL THEN …` (and `IS PRESENT`);
@@ -443,6 +445,106 @@ contract T v1:
 | `COUNT(tags) > 1` | 14:11 | `` `tags` may be null; check `tags IS NOT NULL` first `` |
 | `COUNT(codes) > 1` | 14:11 | `` `codes` may be missing; check `codes IS PRESENT` first `` |
 
+## Stage 2 validation
+Approved 2026-12-27.
+
+**Test format.** One folder per contract; each file next to it is one payload.
+
+```
+programs/stage2/
+  payment/
+    contract.rhm                 exactly one contract
+    ok/refunded.json             must be accepted (no expected file)
+    error/bad-fee.json           must be rejected
+    error/bad-fee.expected-error every error in order, one per line, compared exactly:
+                                 bad-fee.json:LINE:COL: message
+```
+
+**Where rule errors point.**
+1. Find the part that failed. In `a AND b`, it is the first false side. In `IF`, it is the `THEN` side. In `FOR EACH`, it is the body, once per failing element. Anything else (a comparison, `OR`, `NOT`) counts as a whole.
+2. Point at the first field in that part.
+3. Inside `FOR EACH`, prefer the first field that belongs to the element.
+4. If that field is missing, point at the `{` of the object it should be in. If the failing part has no fields, use the first field the rule read, or else the start of the payload.
+
+**Rule messages.** A named rule is shown by its name, an unnamed one by its text. The failing part is added unless it is the same as that text. The parentheses list each field read before the result was known, once, in order; `SUM` and `COUNT` are shown as one value.
+
+**Values in messages** are shown as written in the payload, on one line; objects and lists show as `{…}` and `[…]`. A payload value longer than 100 characters, counting its quotes, is cut to its first 100 characters followed by `…`. This is for display only: validation uses the full value. Rule text is never shortened. The number of errors is not limited.
+
+**Field errors.**
+
+| Fields | Payload | At | Message |
+|---|---|---|---|
+| `n: int` | `{}` | 1:1 | `` `n` is missing `` |
+| `card:` object with `last4: string` | `{"card": {}}` | 1:10 | `` `card.last4` is missing `` |
+| `items:` list with `sku: string` | `{"items": [{"sku": "A"}, {}]}` | 1:26 | `` `items[1].sku` is missing `` |
+| `n: int` | `{"n": null}` | 1:7 | `` `n` must not be null `` |
+| `optional n: int` | `{"n": null}` | 1:7 | `` `n` must not be null `` |
+| `n: int` | `{"n": "5"}` | 1:7 | `` `n` must be int, got `"5"` `` |
+| `n: int` | `{"n": 12.5}` | 1:7 | `` `n` must be int, got `12.5` `` |
+| `d: decimal` | `{"d": "1.5"}` | 1:7 | `` `d` must be decimal, got `"1.5"` `` |
+| `d: decimal(2)` | `{"d": 12.345}` | 1:7 | `` `d` must have at most 2 digits after the point, got `12.345` `` |
+| `s: string` | `{"s": 5}` | 1:7 | `` `s` must be string, got `5` `` |
+| `b: bool` | `{"b": "true"}` | 1:7 | `` `b` must be bool, got `"true"` `` |
+| `e: enum {"a", "b"}` | `{"e": "c"}` | 1:7 | `` `e` must be one of `"a"`, `"b"`, got `"c"` `` |
+| `t: timestamp` | `{"t": 1700000000}` | 1:7 | `` `t` must be timestamp, got `1700000000` `` |
+| `t: timestamp` | `{"t": "2026-02-30T00:00:00Z"}` | 1:7 | `` `t` is not a valid timestamp: `"2026-02-30T00:00:00Z"` `` |
+| `t: timestamp` | `{"t": "2026-01-01T00:00:00"}` | 1:7 | `` `t` has no time zone: `"2026-01-01T00:00:00"` `` |
+| `o: object` | `{"o": [1]}` | 1:7 | `` `o` must be object, got a list `` |
+| `l: list` | `{"l": {}}` | 1:7 | `` `l` must be list, got an object `` |
+| `tags: list(string)` | `{"tags": ["a", 1]}` | 1:16 | `` `tags[1]` must be string, got `1` `` |
+| `tags: list(string)` | `{"tags": ["a", null]}` | 1:16 | `` `tags[1]` must not be null `` |
+| closed, `n: int` | `{"n": 1, "x": 2}` | 1:10 | `` `x` is not allowed: contract `T` v1 is closed `` |
+| closed, `card:` object with `last4` | `{"card": {"last4": "1", "x": 2}}` | 1:25 | `` `card.x` is not allowed: contract `T` v1 is closed `` |
+| closed, `items:` list with `sku` | `{"items": [{"sku": "A", "x": 2}]}` | 1:25 | `` `items[0].x` is not allowed: contract `T` v1 is closed `` |
+| closed, `n: int` | `{"n": 1, "content-type": 2}` | 1:10 | `` `["content-type"]` is not allowed: contract `T` v1 is closed `` |
+| any | `[1]` | 1:1 | `` the payload must be an object, got a list `` |
+| any | `{"n": 1,}` | 1:8 | `` trailing comma before '}' `` (the JSON reader's own errors, always alone) |
+| `n: int`, `m: int`, rule `n > 0` | `{"n": 0, "m": "x"}` | 1:15 | `` `m` must be int, got `"x"` `` (only this: the rules did not run) |
+
+With `n: int`, `s: string` and `b: bool`, the payload `{"s": 1, "n": "x"}` gives:
+
+```
+1:1: `b` is missing
+1:7: `s` must be string, got `1`
+1:15: `n` must be int, got `"x"`
+```
+
+**Rule errors.** `m`, `refunded_at` and `card` are nullable; `bank` is nullable in its first row and optional in its second; `note` is optional.
+
+| Rule | Payload | At | Message |
+|---|---|---|---|
+| `fee + net == total` | `{"fee": 175, "net": 4000, "total": 5000}` | 1:9 | `` rule `fee + net == total` failed (fee = 175, net = 4000, total = 5000) `` |
+| `refund_time: IF status == "refunded" THEN refunded_at IS NOT NULL` | `{"status": "refunded", "refunded_at": null}` | 1:39 | `` rule `refund_time` failed: `refunded_at IS NOT NULL` is false (status = "refunded", refunded_at = null) `` |
+| `IF m IS NOT NULL THEN m > 3` | `{"m": 1}` | 1:7 | `` rule `IF m IS NOT NULL THEN m > 3` failed: `m > 3` is false (m = 1) `` |
+| `a <= b <= c` | `{"a": 1, "b": 5, "c": 3}` | 1:15 | `` rule `a <= b <= c` failed: `b <= c` is false (a = 1, b = 5, c = 3) `` |
+| `limits:` with `n > 0` and `m > 0` on two lines | `{"n": 0, "m": 0}` | 1:7 | `` rule `limits` failed: `n > 0` is false (n = 0) `` |
+| `n > 0 OR m > 0` | `{"n": 0, "m": 0}` | 1:7 | `` rule `n > 0 OR m > 0` failed (n = 0, m = 0) `` |
+| `NOT n == 0` | `{"n": 0}` | 1:7 | `` rule `NOT n == 0` failed (n = 0) `` |
+| `id MATCHES "pay_.*"` | `{"id": "ord_1"}` | 1:8 | `` rule `id MATCHES "pay_.*"` failed (id = "ord_1") `` |
+| `n IN {1, 2}` | `{"n": 3}` | 1:7 | `` rule `n IN {1, 2}` failed (n = 3) `` |
+| `EXACTLY ONE OF {card, bank}` | `{"card": {"x": 1}, "bank": {}}` | 1:10 | `` rule `EXACTLY ONE OF {card, bank}` failed (card = {…}, bank = {…}) `` |
+| `EXACTLY ONE OF {card, bank}` | `{"card": null}` | 1:10 | `` rule `EXACTLY ONE OF {card, bank}` failed (card = null, bank = missing) `` |
+| `note IS PRESENT` | `{}` | 1:1 | `` rule `note IS PRESENT` failed (note = missing) `` |
+| `FOR EACH i IN items: limit >= i.qty` | `{"limit": 5, "items": [{"qty": 9}]}` | 1:32 | `` rule `FOR EACH i IN items: limit >= i.qty` failed at `items[0]`: `limit >= i.qty` is false (limit = 5, i.qty = 9) `` |
+| `FOR EACH t IN tags: t MATCHES "[a-z]+"` | `{"tags": ["a", "B"]}` | 1:16 | `` rule `FOR EACH t IN tags: t MATCHES "[a-z]+"` failed at `tags[1]`: `t MATCHES "[a-z]+"` is false (t = "B") `` |
+| `positive: FOR EACH o IN orders: FOR EACH i IN o.items: i.qty > 0` | `{"orders": [{"items": [{"qty": 0}]}]}` | 1:32 | `` rule `positive` failed at `orders[0]`, `orders[0].items[0]`: `i.qty > 0` is false (i.qty = 0) `` |
+| `total == SUM(i IN items: i.qty)` | `{"total": 5, "items": [{"qty": 1}, {"qty": 2}]}` | 1:11 | `` rule `total == SUM(i IN items: i.qty)` failed (total = 5, SUM(i IN items: i.qty) = 3) `` |
+| `COUNT(items) > 0` | `{"items": []}` | 1:11 | `` rule `COUNT(items) > 0` failed (COUNT(items) = 0) `` |
+| `1 == 2` | `{"n": 1}` | 1:1 | `` rule `1 == 2` failed `` |
+
+`FOR EACH i IN items: i.qty > 0` on `{"items": [{"qty": 0}, {"qty": 1}, {"qty": -2}]}` gives one error at 1:20 and one at 1:44.
+
+**Details.**
+- Timestamps are `YYYY-MM-DDThh:mm:ss`, an optional fraction of any length, then `Z` or `±hh:mm`. Seconds and a capital `T` and `Z` are required. Date-only values, `24:00`, second `60` and offsets beyond `±23:59` are invalid.
+- Timestamps are compared by instant: `12:00:00Z` equals `07:00:00-05:00`. With `assume`, a value that has its own zone keeps it.
+- A value of the wrong type gives one error; nothing inside it is checked.
+- Extra fields are reported at the key, without checking their contents.
+- Errors at the same position follow the contract's order.
+- On an empty list `FOR EACH` holds, and `SUM` and `COUNT` are 0.
+- Strings are compared character by character, with no Unicode normalization.
+- In patterns, `.` matches any character, including a line break; `\d` and `\w` are ASCII only.
+- Stage 2 provides a function that the tests call. The `covenant validate` command is stage 6.
+
 ## Build order
 Each stage: plan → user approval → implement with tests → **user verifies** → commit.
 
@@ -495,7 +597,7 @@ The README is part of what gets graded (the professor inspects the repo). It sho
 - how to run things: `make test`, `make lean`, and the CLI once it exists;
 - what works now, stage by stage, with pointers to example programs;
 - how correctness is checked: the tests, counterexample replay, random testing, the Lean theorems, and the limits (the list bound N, and that Lean does not prove the Z3 encoding faithful);
-- known limitations and pointers to `DEVIATIONS.md`;
+- known limitations (including that validation messages contain payload values, which may be private) and pointers to `DEVIATIONS.md`;
 - attribution: infrastructure adapted from Tally, which adapted it from the CSCI 1730 Pricing Rules starter kit.
 
 The README is user-facing prose, and the professor is allergic to AI-written prose. Keep it short and factual, and flag it for the user to review and rewrite in his own words before the final submission.
@@ -503,7 +605,6 @@ The README is user-facing prose, and the professor is allergic to AI-written pro
 ## Open questions (decide with the user before the stage that needs them)
 - **Migrations:** are fields a migration does not mention copied unchanged? (Stage 4.) Exact syntax for building objects and lists, `MAP(x IN l: e)` and `IF c THEN e ELSE e`.
 - **Durations:** a `duration` type, literals like `7 days` and `timestamp ± duration` were left out; add them if the collected constraints need them.
-- **`closed` and nested objects:** does `closed` apply to nested objects? (Stage 2.)
 - **JSON keys that aren't identifiers**, like `"content-type"`: how are they named? (Before the user collects real API constraints.)
 - **Imports:** syntax for referring to contracts in other files. (Stage 5.)
 

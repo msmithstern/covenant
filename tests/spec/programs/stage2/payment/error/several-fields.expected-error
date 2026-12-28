@@ -1,0 +1,3 @@
+several-fields.json:2:9: `id` must be string, got `5`
+several-fields.json:8:10: `fee` must not be null
+several-fields.json:10:18: `captured_at` is not a valid timestamp: `"11-10T14:02:00Z"`

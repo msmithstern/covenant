@@ -1,0 +1,14 @@
+{
+  "id": "pay_8213",
+  "status": "refunded",
+  "currency": "USD",
+  "amount_authorized": 5000,
+  "amount_captured": 5000,
+  "amount_refunded": 2000,
+  "fee": 176,
+  "net": 4825,
+  "captured_at": "2026-11-10T14:02:00Z",
+  "refunded_at": "2026-11-09T09:30:00Z",
+  "card": { "brand": "visa", "last4": "4242" },
+  "bank_account": null
+}

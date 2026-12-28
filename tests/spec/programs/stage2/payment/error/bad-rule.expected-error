@@ -1,0 +1,1 @@
+bad-rule.json:6:22: rule `amount_refunded <= amount_captured <= amount_authorized` failed: `amount_captured <= amount_authorized` is false (amount_refunded = 2000, amount_captured = 5000, amount_authorized = 1000)

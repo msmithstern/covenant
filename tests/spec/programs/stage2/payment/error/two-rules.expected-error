@@ -1,0 +1,2 @@
+two-rules.json:8:10: rule `fee + net == amount_captured` failed (fee = 176, net = 4825, amount_captured = 5000)
+two-rules.json:11:18: rule `refund_time` failed: `refunded_at >= captured_at` is false (status = "refunded", refunded_at = "2026-11-09T09:30:00Z", captured_at = "2026-11-10T14:02:00Z")

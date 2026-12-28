@@ -1,0 +1,1 @@
+fields-before-rules.json:8:10: `fee` must be int, got `175.1`

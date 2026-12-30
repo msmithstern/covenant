@@ -83,3 +83,35 @@ rule, `(path a b)` for `a.b`. The full table is in `CLAUDE.md`.
 * Valid programs for precedence, subtraction, decimals, nested fields and long rules
 * Guards that reach too far
 * Random edits to valid programs, to check that nothing crashes
+
+---
+
+## Stage 2: Runtime validation (`programs/stage2/`)
+
+**What it tests:** 
+This stage checks payloads against contracts at runtime. 
+
+**Layout:** one folder per contract. `contract.rhm` is the contract, and every `.json` file in `ok/` and `error/` is a payload checked against it.
+
+**Cases** (contract: `Payment`, from the proposal)
+
+| Test                      | What it checks |
+| ------------------------- | -------------- |
+| ok/refunded               | expected payload that satisfies the contract|
+| error/several-fields      | payload invalidates several fields|
+| error/fields-before-rules | payload invalidates field type and rule but only fields shown |
+| error/bad-rule            | payload invalidates one rule |
+| error/two-rules           | payload invalidates one rule and both are listed|
+
+**Cases** (contract: `Receipt`, for exact decimals)
+
+| Test              | What it checks |
+| ----------------- | -------------- |
+| ok/exact-sum      | 0.10 + 0.20 equals 0.30 exactly (would fail with floats) |
+| error/wrong-total | 2.30 + 1.20 is not 3.40, which would wrongly pass if converted to ints |
+
+**Left to the agent** (reviewed by me):
+* Every row of the two error tables
+* Valid and invalid timestamps
+* Random patterns compared with Racket's
+* Damaged payloads, to check that nothing crashes

@@ -1,0 +1,1 @@
+warning: redundant.rhm:6:5: rule `id MATCHES "pay_.*"` is redundant: `id MATCHES "pay_000.*"` (7:5) already implies it

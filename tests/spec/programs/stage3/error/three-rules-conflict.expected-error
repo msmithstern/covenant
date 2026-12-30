@@ -1,0 +1,1 @@
+three-rules-conflict.rhm:10:5: rule `total == price + discount` can never hold together with `discount > 0` (8:5) and `total < price` (9:5)

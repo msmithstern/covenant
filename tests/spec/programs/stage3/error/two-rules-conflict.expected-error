@@ -1,0 +1,1 @@
+two-rules-conflict.rhm:7:5: rule `price < -5` can never hold together with `price > 0` (6:5)

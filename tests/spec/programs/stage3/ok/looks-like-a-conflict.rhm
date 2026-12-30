@@ -1,0 +1,9 @@
+#lang covenant
+contract T v1:
+  fields:
+    price: int
+    paid: int
+    status: enum{"paid", "pending"}
+  rules:
+    IF status == "paid" THEN paid == price
+    IF status == "pending" THEN paid == 0

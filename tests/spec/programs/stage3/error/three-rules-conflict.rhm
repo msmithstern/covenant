@@ -1,0 +1,10 @@
+#lang covenant
+contract T v1:
+  fields:
+    price: int
+    total: int
+    discount: int
+  rules:
+    discount > 0
+    total < price
+    total == price + discount

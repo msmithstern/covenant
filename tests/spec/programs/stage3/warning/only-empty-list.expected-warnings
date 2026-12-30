@@ -1,0 +1,1 @@
+warning: only-empty-list.rhm:8:5: rule `FOR EACH i IN items: i.qty > 0 AND i.qty < 0` can never hold for any element, so `items` must be empty

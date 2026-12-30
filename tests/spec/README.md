@@ -147,3 +147,44 @@ contracts don't compile, with the message in `NAME.expected-error`.
 * The proposal's `Order` contract
 * Random contracts and payloads, to check that Z3 and the validator always agree
 * 18 bugs planted on purpose, to check that the tests catch them
+
+## Stage 4: Versions and migrations (`programs/stage4/`)
+
+**What it tests:**
+<!-- 1-2 sentences: what gets compared, and what a migration must guarantee -->
+This stage checks that a contract changing from v1 to v2 is compatible. 
+
+**Layout:** `ok/`, `warning/` and `error/` work as in stage 3. The error files leave out
+the example payload, because Z3 may find a different one each time. Each folder in
+`migrate/` has a `program.rhm`, v1 payloads (`NAME.json`) and the same payloads after
+migrating (`NAME.expected.json`).
+
+**Open contracts:**
+<!-- 2-3 sentences: why adding an optional field can need a migration -->
+For a contract that is open you may need a migration if an optional field is added. Let's say we have two fields total which is 5 and discount which is a string of "10%" (`{"total": 5, "discount": "10%"}`). If v2 adds a `discount: int` field that payload accepted by v1 now fails under v2. The safe fix is adding a migration. The other solution is to make v1 a closed contract since that will provide the same gurantee everything under v1 is accepted under v2. 
+
+**Cases**
+
+| Test                      | What it checks |
+| ------------------------- | -------------- |
+| ok/compatible             | a rule gets looser between versions |
+| ok/closed-adds-optional   | a closed migration adds an optional field|
+| ok/grades                 | a migration from separate fields to a list |
+| ok/order                  | a migration with shipment info being changed (from proposal) |
+| warning/not-needed        | a warning is provided when a migration is not necessary |
+| error/tightened-rule      | tightening a rule in v2 is an error|
+| error/migration-required  | a migration is required to satisfy rules |
+| error/open-to-closed      | tightening constraint between versions is an error |
+| error/migration-breaks-v2 | a migration breaking the version|
+| error/nested-field        | a nested field can't be accessed the object must be reconstructed |
+| migrate/basic             | a basic migration using ELSE and ELSE IF |
+
+**Left to the agent** (reviewed by me):
+
+- Every error and warning message in the spec that my tests don't cover
+- Migrations that should pass without warnings: an `int` that becomes a `decimal`, a nullable field that v1's rules guarantee is set, three versions in one file
+- More payloads to migrate: the `Refund` and `Order` examples, undeclared fields inside objects, a timestamp with no time zone, a missing optional field
+- Mistakes in the `Order` migration: `tracking_number` left out, or set to `null`
+- Random payloads, to check that v2 accepts every migrated payload when Z3 says the migration is safe
+- Random payloads, to check that Z3's version of each rule agrees with the real migration and validator
+- 18 bugs planted on purpose, to check that the tests catch them

@@ -84,6 +84,7 @@ How the Z3 checks are tested:
 - Z3 looks at the first 5 elements of a list one by one (`COVENANT_LIST_BOUND` changes the number). Some questions about longer lists end in "could not decide", for example whether a `SUM` over more than 5 positive numbers is positive.
 - Each question to Z3 may take 10 seconds. Most contracts take well under a second, but many rules with hard arithmetic, such as products of fields, can take minutes.
 - The translation of rules to Z3 is tested, not proven correct.
+- Migrations, which are not built yet, will drop some data. If v1 is open, a payload may have fields that v1 does not declare. Migrating drops such a field if v2 declares a field with the same name, or if v2 is closed.
 - Validation messages contain values from the payload. Those values may be private, so treat the messages like the payloads themselves.
 
 ## More

@@ -60,6 +60,7 @@ tests/
       error/          NAME.rhm + NAME.expected-error: the exact message
     programs/stage2/CONTRACT/  contract.rhm, ok/ and error/ payloads (see Stage 2 validation)
     programs/stage3/  ok/, warning/ and error/ programs (see Stage 3 checks)
+    programs/stage4/  the same, and migrate/ (see Stage 4 versions and migrations)
   json/          the agent's JSON tests, same layout as spec/json/
   unit/          unit tests (raco test); helpers/ holds code they share
   programs/stage1/ stage2/ stage3/  the agent's tests, same layout as in spec/programs/
@@ -76,7 +77,7 @@ reference/       course materials; reference/tally/ is READ ONLY
 **Reuse from Tally.** `covenant/z3.rkt`, `errors.rkt`, `main.rkt`, the tools, the Makefile and the test runner were copied from Tally (github.com/msmithstern/tally) and renamed. `reference/tally/` holds Tally files to *read* for patterns (see its README): splitting `||` into cases for Z3, retrying `unknown` with other seeds, replaying models through the interpreter, skipping Z3 in DrRacket's background expansion. Tally's semantics do not apply to Covenant.
 
 ## Syntax
-A file is `#lang covenant`, parsed as Shrubbery (the examples in this section were run through the Shrubbery parser on 2026-12-22). Keywords: lowercase for structure, UPPERCASE inside rules. Comma-separated lists must be inside `{}` or `()`. Braces are only for sets of values: `enum {…}`, `IN {…}`, `EXACTLY ONE OF {…}`, `remove {…}`.
+A file is `#lang covenant`, parsed as Shrubbery (the examples in this section were run through the Shrubbery parser on 2026-12-22). Keywords: lowercase for structure, UPPERCASE inside rules. Comma-separated lists must be inside `{}` or `()`. Braces are for sets of values (`enum {…}`, `IN {…}`, `EXACTLY ONE OF {…}`, `remove {…}`) and, in migrations, for building objects (`{name: value}`).
 
 ```
 #lang covenant
@@ -123,7 +124,7 @@ connect Vendor.Order v3 -> Billing.Order v1
   `list:` with fields under it is shorthand for a list of objects, so the core has one list form. Plain `object` and `list` are allowed for contents that are not described.
 - **Rules:** one per line, optionally named: `name: rule`. Several rules indented under one name are joined with `AND`. A long rule is split by ending the line with `\`. A named rule is a single identifier directly followed by a block. Names appear in error messages.
 - **Keywords:** the uppercase words, and `true`, `false` and `null`, cannot be used as names.
-- **Migrations:** `migrate Name vN -> vM:` followed by a block of `field = expr` lines and `remove {…}`.
+- **Migrations:** `migrate Name vN -> vM:` followed by a block of `field = value` lines and `remove {…}`. See Stage 4 versions and migrations.
 - **Connections:** `connect Producer vN -> Consumer vM`.
 
 - **No semicolons:** Shrubbery uses `;` to put several things on one line; Covenant rejects it everywhere outside strings and comments (decided 2026-12-26).
@@ -656,6 +657,172 @@ The value of a null or missing field is left free; the type checker allows its u
 - The encoder is in Rhombus; `z3.rkt` stays in Racket.
 - Four of the agent's earlier contracts can never hold and are left unchanged, because their tests call the parser or validator directly: `numbers`, `literals` and `presence` in stage 1, `no-fields` in stage 2.
 
+## Stage 4 versions and migrations
+Approved 2026-12-30, except the wording marked *proposed*.
+
+**Language.**
+
+```
+migrate T v1 -> v2:
+  amount = price * 2
+  name = IF nick IS NOT NULL THEN nick ELSE "none"
+  addr = {city: city, geo: {lat: lat, lon: null}}
+  tags = ["new", first]
+  lines = MAP(x IN items: {sku: x.sku, qty: x.qty})
+  remove {city, lat}
+```
+
+- A value is any expression from the rules, `null`, `{name: value}`, `[value, …]`, `MAP(x IN l: value)` or `IF c THEN value ELSE value`. `ELSE` is required; `ELSE IF` works.
+- Only top-level fields can be assigned or removed. To change a nested field, rebuild its object.
+- An empty migration is one line without a colon: `migrate T v1 -> v2`.
+- The value starts on the same line as `=`. Lines break freely inside brackets, but need `\` before `THEN` and `ELSE`.
+
+**Meaning.**
+- Right-hand sides read the v1 payload, including removed fields, so the order of the lines does not matter.
+- Fields that are not mentioned are copied unchanged. Copying a missing optional field (`new = old`) leaves the new one missing.
+- A field that v1 declares and v2 does not must be removed if v2 is closed. If v2 is open, it stays as an extra field unless removed.
+- Extra fields of an open v1 are kept, except where v2 is closed or declares that name: then they are dropped. The same goes inside nested objects.
+- Copying a zoneless `timestamp(assume …)` value writes its offset into the migrated value.
+- A value that may be null or missing can be assigned to a field that cannot be: Z3 decides whether v1's rules rule it out. Inside expressions, guards are still required.
+
+**What is checked.** Each version with the next higher one in the file, and every pair with a `migrate`. Migrations only go up.
+- **Compatibility** (no migration): v2 must accept every valid v1 payload as it is, including the undeclared fields that an open v1 accepts.
+- **Preservation** (with a migration): v2 must accept every valid v1 payload once migrated. If the payloads were already compatible, the migration gives a warning; if it also breaks v2, only the error is reported.
+
+**Messages.** v1 starts at 2:1, v2 at 7:1 with its rule at 11:5, and the migration at 12:1; blank lines fill the gaps.
+
+| Case | Message |
+|---|---|
+| v2 rejects a v1 payload | `` t.rhm:7:1: `T` v2 rejects some valid v1 payloads, so a migration is required: rule `n > 5` (11:5) can fail `` |
+| the same, because of a field | `` t.rhm:7:1: `T` v2 rejects some valid v1 payloads, so a migration is required: `m` can be missing `` |
+| only because v1 is open; v2 declares the field (*proposed*) | `` t.rhm:7:1: `T` v1 is open, so it also accepts an undeclared `note` of any type, but v2 declares `note` as string; add `migrate T v1 -> v2`, which drops the undeclared `note`, or make v1 closed `` |
+| only because v1 is open; v2 is closed (*proposed*) | `` t.rhm:7:1: `T` v1 is open, so it also accepts undeclared fields, but v2 is closed; add `migrate T v1 -> v2`, which drops them, or make v1 closed `` |
+| the migration breaks v2 | `` t.rhm:12:1: the migration of `T` v1 -> v2 can break v2: rule `n > 5` (11:5) can fail `` |
+| the migration is not needed | `` warning: t.rhm:12:1: `T` v2 already accepts every valid v1 payload, so this migration is not needed `` |
+| undecided | `` warning: t.rhm:12:1: could not decide whether the migration can break rule `n > 5` (11:5) `` |
+| `n = s` | `` t.rhm:13:7: `s` is string, but `n` in v2 is int `` |
+| an unmentioned field changed type | `` t.rhm:12:1: `n` is copied from v1, where it is int, but in v2 it is string `` |
+| `foo = 1` | `` t.rhm:13:3: `T` v2 has no field `foo` `` |
+| `n = 1`, `n = 2` | `` t.rhm:14:3: duplicate assignment to `n` (first at 13:3) `` |
+| `n = 1`, `remove {n}` | `` t.rhm:14:11: `n` is both assigned and removed `` |
+| `migrate T v1 -> v3` | `` t.rhm:12:9: there is no contract `T` v3 `` |
+
+- The errors that say v2 rejects or can break are followed by the whole payload on its own line, `  v1 payload: {"n": 1}`, and for a migration also `  migrated: {"n": 1}`.
+- "Only because v1 is open" means that the check would pass if v1 were closed. Both suggested fixes then work. A nested field is named by its path (`card.note`, `items[].note`). If v2 is closed, the second message is used. If the check would fail anyway, the ordinary message is used.
+- Messages for cases not in the table are proposed with the stage plan.
+
+**Test format.**
+
+```
+programs/stage4/
+  ok/NAME.rhm                                no errors or warnings
+  warning/NAME.rhm + NAME.expected-warnings
+  error/NAME.rhm + NAME.expected-error       without the payload lines
+  migrate/NAME/
+    program.rhm                              v1, v2 and the migration
+    PAYLOAD.json                             a valid v1 payload
+    PAYLOAD.expected.json                    the same payload, migrated
+```
+
+- Z3 may find a different payload in another version, so the payload lines are not compared. Instead the runner checks that v1 accepts the payload and that v2 rejects it for the stated reason.
+- In `migrate/`, results are compared as JSON values: the order of keys, spacing and how a number is written do not matter; the order of lists does. The runner also checks that v1 accepts the payload and v2 the result.
+
+A complete `migrate/refund/`. `program.rhm`:
+
+```
+#lang covenant
+contract Refund v1:
+  fields:
+    id: string
+    amount: int
+    reason: string?
+contract Refund v2:
+  fields:
+    id: string
+    total: int
+    reason: string
+    optional note: string
+migrate Refund v1 -> v2:
+  total = amount
+  reason = IF reason IS NOT NULL THEN reason ELSE "none"
+  remove {amount}
+```
+
+`null-reason.json`:
+
+```
+{"id": "re_1", "amount": 500, "reason": null, "source": "web", "note": 5}
+```
+
+`null-reason.expected.json`:
+
+```
+{"id": "re_1", "total": 500, "reason": "none", "source": "web"}
+```
+
+**How Z3 checks it.** Each v2 rule is rewritten in terms of v1 fields, by replacing every v2 field with the value the migration gives it. A loop over `MAP(…)` becomes a loop over the original list, and a loop over `[x]` becomes the rule for `x`. The question is then one that stage 3 answers: is there a payload where all v1 rules hold and this rule fails? Whether a v2 field can be missing, null or outside its enum is asked the same way. What is proven for lists of any length is as in stage 3.
+
+**Replay.** v1 must accept the payload Z3 finds, the real migration runs on it, and v2's validator must reject the result for the stated reason. Anything else is an internal error. "Impossible" answers have no payload to replay, so they are tested by migrating random valid v1 payloads, which v2 must accept.
+
+**Main example.** `Order` v1 is `tests/programs/stage3/ok/order.rhm`. v2 and the migration:
+
+```
+contract Order v2:
+  fields:
+    order_id: string
+    status: enum {"pending", "shipped", "delivered", "cancelled"}
+    ordered_at: timestamp
+    delivered_at: timestamp?
+    shipping_method: enum {"ground", "express", "pickup"}
+    shipping_address: object?
+    items:
+      list:
+        sku: string
+        price: int
+        quantity: int
+    shipments:
+      list:
+        carrier: string?
+        tracking_number: string?
+        shipped_at: timestamp
+        items:
+          list:
+            sku: string
+            quantity: int
+    shipping: int
+    tax: int
+    discount: int
+    total: int
+  rules:
+    order_id MATCHES "ord_.*"
+    // a shipped order has shipments, each with a carrier and tracking number
+    tracked: IF status == "shipped" THEN COUNT(shipments) > 0 AND \
+             (FOR EACH s IN shipments: s.carrier IS NOT NULL AND s.tracking_number IS NOT NULL)
+    // timestamps happen in order
+    FOR EACH s IN shipments: s.shipped_at >= ordered_at
+    IF delivered_at IS NOT NULL THEN COUNT(shipments) > 0 AND \
+       (FOR EACH s IN shipments: delivered_at >= s.shipped_at)
+    // pickup orders have no shipping address
+    IF shipping_method == "pickup" THEN shipping_address IS NULL
+    FOR EACH item IN items: item.quantity > 0 AND item.price >= 0
+    FOR EACH s IN shipments: FOR EACH i IN s.items: i.quantity > 0
+    // no more of a product is shipped than was ordered
+    not_too_many: FOR EACH s IN shipments: FOR EACH i IN s.items: SUM(t IN shipments: SUM(k IN t.items WHERE k.sku == i.sku: k.quantity)) \
+                   <= SUM(j IN items WHERE j.sku == i.sku: j.quantity)
+    total == SUM(item IN items: item.price * item.quantity) + shipping + tax - discount
+
+migrate Order v1 -> v2:
+  shipments = IF shipped_at IS NOT NULL \
+              THEN [{carrier: carrier,
+                     tracking_number: tracking_number,
+                     shipped_at: shipped_at,
+                     items: MAP(item IN items: {sku: item.sku, quantity: item.quantity})}] \
+              ELSE []
+  remove {carrier, tracking_number, shipped_at}
+```
+
+Leaving `tracking_number` out of the migration must give "`shipments[0].tracking_number` can be missing"; writing `tracking_number: null` must give "rule `tracked` can fail".
+
 ## Build order
 Each stage: plan → user approval → implement with tests → **user verifies** → commit.
 
@@ -714,7 +881,6 @@ The README is part of what gets graded (the professor inspects the repo). It sho
 The README is user-facing prose, and the professor is allergic to AI-written prose. Keep it short and factual, and flag it for the user to review and rewrite in his own words before the final submission.
 
 ## Open questions (decide with the user before the stage that needs them)
-- **Migrations:** are fields a migration does not mention copied unchanged? (Stage 4.) Exact syntax for building objects and lists, `MAP(x IN l: e)` and `IF c THEN e ELSE e`.
 - **Durations:** a `duration` type, literals like `7 days` and `timestamp ± duration` were left out; add them if the collected constraints need them.
 - **Decimal precision:** `decimal(n)` (at most n digits after the point) was removed 2026-12-29; add it if the collected constraints need it.
 - **JSON keys that aren't identifiers**, like `"content-type"`: how are they named? (Before the user collects real API constraints.)
@@ -729,3 +895,5 @@ The README is user-facing prose, and the professor is allergic to AI-written pro
 - Patterns use full-string regex via `MATCHES "…"` (the proposal's examples used `LIKE`).
 - Added a static error for a closed consumer connected to an open producer.
 - Z3 `unknown` and timeouts are reported as "could not be decided" (the proposal doesn't cover them).
+- A migration that leaves out `tracking_number` is reported as a missing field, not as a broken rule.
+- Counterexample payloads are shown whole (the proposal shortens them).

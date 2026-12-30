@@ -64,6 +64,12 @@ The proposal doesn't cover them. They are never reported as passing. The same go
 **Conflicts, empty lists and redundancy are proven for lists of every length.**
 The proposal doesn't say how lists are handled. Z3 sees only the first few elements of a list one by one, and the rest as unknown. A result is reported only if it holds whatever the rest is.
 
+**Forgetting `tracking_number` in the migration is reported as a missing field (decided 2026-12-30, for stage 4).**
+In the proposal, a migration of `Order` that forgets to copy `tracking_number` breaks the rule that every shipment of a shipped order has one. Covenant tells null and missing apart, so leaving the field out makes it missing, and v2 declares it as `string?`: it may be null but not missing. The error is therefore "`shipments[0].tracking_number` can be missing". It is still a static error with a counterexample. A migration that writes `tracking_number: null` breaks the rule, as in the proposal.
+
+**Counterexample payloads are shown whole (decided 2026-12-30, for stage 4).**
+The proposal shortens them with `...`. A whole payload can be saved and tried.
+
 ### Structure
 
 **Contracts may live in several files and be imported.**

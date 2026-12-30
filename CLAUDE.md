@@ -57,6 +57,7 @@ tests/
       ok/             NAME.rhm + NAME.expected: the desugared core, compared as Racket values
       error/          NAME.rhm + NAME.expected-error: the exact message
     programs/stage2/CONTRACT/  contract.rhm, ok/ and error/ payloads (see Stage 2 validation)
+    programs/stage3/  ok/, warning/ and error/ programs (see Stage 3 checks)
   json/          the agent's JSON tests, same layout as spec/json/
   unit/          unit tests (raco test)
   programs/stage1/ stage2/  the agent's tests, same layout as in spec/programs/
@@ -182,7 +183,7 @@ Notation: `p` field path, `x` bound name, `l` list, `e` expression, `c` constrai
 - **Pointless checks are errors.** `IS NULL` on a field that can never be null, and `IS MISSING` on one that can never be missing, are type errors. This goes by the declared type, so repeating a guard is not an error.
 - **`optional x: T?`** needs `x IS PRESENT` before even `x IS NULL`.
 - **Regex:** a documented subset (literals, `.`, character classes, `* + ?`, `{m,n}`, `|`, groups), matched against the whole string, so `^` and `$` are not needed and not allowed. No backreferences, lookaround or word boundaries. The validator matches the parsed pattern directly, following every possible match at once (decided 2026-12-27): Racket's regexps reject patterns such as `(a*)*` and can take exponential time. Stage 3 translates the same tree to a Z3 regex term. The matcher is tested against Racket's regexps, and must agree with Z3 (test this).
-- **Lists:** `FOR EACH` whose body mentions only its own element is verified for lists of any length. Aggregates, nested quantifiers that relate elements, and anything else relating list elements are verified only up to a bound N (default 5, configurable). Every report states the bound it used.
+- **Lists:** Z3 checks list elements individually only up to a bound N (default 5, set with `COVENANT_LIST_BOUND`). Many results still hold for every length; Stage 3 checks says which. A result that was only checked up to N is reported as "could not decide", with the bound.
 
 ## Checks by notion of time
 From the approved proposal's Errors section. There are three notions of time; each has a static point (checks before the program runs) and a dynamic point (when the program runs).
@@ -191,7 +192,7 @@ From the approved proposal's Errors section. There are three notions of time; ea
    - Static errors:
      - type errors in declarations or rules (comparing incompatible types, arithmetic on non-numbers, unknown fields, etc.); the error names the expression and the types that did not match;
      - a set of rules that cannot all hold at once; the error reports the conflicting rules (by name where named).
-   - Static warning: a redundant rule.
+   - Static warnings: a redundant rule; *(addition, not in the proposal)* a list that `FOR EACH` rules force to be empty.
    - Dynamic errors (validating a payload): malformed input, or a violated rule. The error says what violated the contract: which part of the input is malformed, or which rule was violated. Point at the payload path (`items[1].price`) and its line:col.
 2. **Connecting services.** The program is the `connect` declaration, which names the producer's and the consumer's contracts. The static check: does every payload the producer's contract allows also satisfy the consumer's contract?
    - Static errors:
@@ -210,7 +211,7 @@ From the approved proposal's Errors section. There are three notions of time; ea
 
 **Every Z3 counterexample is replayed through the real validator before it is reported.** If the validator disagrees, that is a bug in the encoding: report it as an internal error, never as a user error.
 
-Z3 `unknown` (after retrying other seeds) or a timeout is reported as "could not be decided", never as passed.
+Z3 `unknown` (after retrying other seeds) or a timeout is reported as "could not decide", never as passed. It is a warning, so the contract still compiles.
 
 Static errors print as `FILE:LINE:COL: message`, with lines and columns from 1 and no Racket stack trace. The first error is reported and checking stops, like the JSON reader.
 
@@ -532,7 +533,7 @@ With `n: int`, `s: string` and `b: bool`, the payload `{"s": 1, "n": "x"}` gives
 | `positive: FOR EACH o IN orders: FOR EACH i IN o.items: i.qty > 0` | `{"orders": [{"items": [{"qty": 0}]}]}` | 1:32 | `` rule `positive` failed at `orders[0]`, `orders[0].items[0]`: `i.qty > 0` is false (i.qty = 0) `` |
 | `total == SUM(i IN items: i.qty)` | `{"total": 5, "items": [{"qty": 1}, {"qty": 2}]}` | 1:11 | `` rule `total == SUM(i IN items: i.qty)` failed (total = 5, SUM(i IN items: i.qty) = 3) `` |
 | `COUNT(items) > 0` | `{"items": []}` | 1:11 | `` rule `COUNT(items) > 0` failed (COUNT(items) = 0) `` |
-| `1 == 2` | `{"n": 1}` | 1:1 | `` rule `1 == 2` failed `` |
+| `1 == 2` | `{"n": 1}` | 1:1 | `` rule `1 == 2` failed `` (from stage 3 on, this contract no longer compiles; the row describes the validator alone) |
 
 `FOR EACH i IN items: i.qty > 0` on `{"items": [{"qty": 0}, {"qty": 1}, {"qty": -2}]}` gives one error at 1:20 and one at 1:44.
 
@@ -550,6 +551,105 @@ With `n: int`, `s: string` and `b: bool`, the payload `{"s": 1, "n": "x"}` gives
 - Strings are compared character by character, with no Unicode normalization.
 - In patterns, `.` matches any character, including a line break; `\d` and `\w` are ASCII only.
 - Stage 2 provides a function that the tests call (`problem_lines` in `validate.rhm`). The `covenant validate` command is stage 6.
+
+## Stage 3 checks
+Approved 2026-12-29. When a contract compiles, Z3 checks its rules, in this order:
+1. **Conflicts:** can all the rules hold at once? If not, that is an error and checking stops.
+2. **Empty lists:** do the `FOR EACH` rules force a list to be empty? Warning.
+3. **Redundancy:** is a rule already implied by the others? Warning.
+
+An error or warning is reported only when it is proven.
+
+**Test format.** Messages are compared exactly, warnings in order.
+
+```
+programs/stage3/
+  ok/NAME.rhm                                no errors or warnings
+  warning/NAME.rhm + NAME.expected-warnings
+  error/NAME.rhm + NAME.expected-error
+```
+
+An optional `NAME.env` can point `COVENANT_Z3` to a fake Z3, so that "could not decide" tests do not depend on timing.
+
+**Messages.** Each contract declares only the fields shown, starting at line 4, so the first rule is at the line after `rules:`. `n` and `m` are ints and both declared (first rule at 7:5). `items` is a `list:` with `qty: int` (8:5), followed by `limit: int` or `flag: bool` where used (9:5). `orders` is a `list:` whose `items` is such a list (10:5). Warnings start with `warning: `.
+
+| Rules, in order | Output |
+|---|---|
+| `n > 5 AND n < 3` | `` t.rhm:7:5: rule `n > 5 AND n < 3` can never hold `` |
+| `big: n > 5`, `m > 0`, `n < 3` | `` t.rhm:9:5: rule `n < 3` can never hold together with `big` (7:5) `` |
+| `n > m`, `m > 0`, `n < 0` | `` t.rhm:9:5: rule `n < 0` can never hold together with `n > m` (7:5) and `m > 0` (8:5) `` |
+| `n > 0`, `n > 5` | `` warning: t.rhm:7:5: rule `n > 0` is redundant: `n > 5` (8:5) already implies it `` |
+| `n == n` | `` warning: t.rhm:7:5: rule `n == n` is redundant: it always holds `` |
+| `FOR EACH i IN items: i.qty > 0 AND i.qty < 0` | `` warning: t.rhm:8:5: rule `FOR EACH i IN items: i.qty > 0 AND i.qty < 0` can never hold for any element, so `items` must be empty `` |
+| `pos: FOR EACH i IN items: i.qty > 0`, `neg: FOR EACH i IN items: i.qty < 0` | `` warning: t.rhm:9:5: rule `neg` can never hold for any element together with `pos` (8:5), so `items` must be empty `` |
+| `big: FOR EACH i IN items: i.qty > limit`, `limit > 5`, `small: FOR EACH i IN items: i.qty < 3` | `` warning: t.rhm:11:5: rule `small` can never hold for any element together with `big` (9:5) and `limit > 5` (10:5), so `items` must be empty `` |
+| `COUNT(items) == 0`, `pos` | only the redundancy warning for `pos` |
+| `flag OR (FOR EACH i IN items: i.qty > 0 AND i.qty < 0)` | nothing: `items` can have elements when `flag` is true |
+| `bad: FOR EACH o IN orders: FOR EACH i IN o.items: i.qty > 0 AND i.qty < 0` | `` warning: t.rhm:10:5: rule `bad` can never hold for any element, so `orders[].items` must be empty `` |
+| `bad`, `some: FOR EACH o IN orders: COUNT(o.items) > 0` | `` warning: t.rhm:11:5: rule `some` can never hold for any element together with `bad` (10:5), so `orders` must be empty `` |
+| `FOR EACH o IN orders: COUNT(o.items) == 0` | nothing: `COUNT` empties `items`, not a `FOR EACH` over it |
+| conflict check undecided | `` warning: t.rhm:7:5: could not decide whether rule `…` can hold with the rules before it `` |
+| empty-list check undecided | `` warning: t.rhm:8:5: could not decide whether `items` must be empty `` |
+| redundancy check undecided | `` warning: t.rhm:7:5: could not decide whether rule `…` is redundant `` |
+
+The last three end with ` (checked lists of up to 5 elements)` when the list bound is the reason. A rule is shown by its name, or by its text if it has none. All warnings are printed in file order.
+
+**Which rules are named.**
+- **Conflicts:** add the rules in file order and point at the first one that makes the set impossible. Then drop every earlier rule that is not needed for the conflict, and name the rest.
+- **Redundancy:** go from the last rule to the first, so that of two identical rules the later one is reported. A reported rule is ignored in the remaining redundancy checks.
+- **Empty lists:** add the rules in file order until the list cannot have an element, then drop the rules that are not needed. Point at the last remaining `FOR EACH` over this list and name the others.
+
+**The empty-list check** runs for each list that a `FOR EACH` goes over, outer lists first.
+1. Is there a payload that satisfies all the rules and where the list has an element? If so, no warning.
+2. If it is proven that there is none, ask again with every `FOR EACH` over this list treated as true. If the list still cannot have an element, no warning: a `FOR EACH` is not to blame.
+3. Otherwise warn. If it could not be decided, point at the first `FOR EACH` over the list.
+
+An inner list such as `orders[].items` must be empty when no element of `orders` can have an element in `items`. If `orders` itself must be empty, only `orders` is reported.
+
+**Encoding.**
+
+| Covenant | Z3 |
+|---|---|
+| `int`, `decimal` | `Int`, `Real`; an int becomes `Real` when mixed with decimals |
+| `bool`, `string` | `Bool`, `String` |
+| `enum` | `String`, limited to its values |
+| `timestamp` | `Real`: seconds since 1970, limited to years 0000–9999 |
+| `T?`, `optional` | the value plus a "null" or "present" flag |
+| `object` with fields | variables for each field |
+| plain `object`, plain `list` | flags only; a plain list also has a length |
+| `list(T)` | a length, and variables for the first N elements |
+| `AND OR NOT IF`, arithmetic, comparisons, `IN` | the same logic |
+| `MATCHES` | a Z3 regex built from the pattern tree the validator uses |
+| `EXACTLY ONE OF` | exactly one field is present and not null |
+| `FOR EACH` | the body, for every position in use |
+| `SUM`, `COUNT` | a sum over the positions in use; the length |
+
+The value of a null or missing field is left free; the type checker allows its use only behind a guard. `closed` does not affect these checks.
+
+**What is proven.** Contracts without lists are always fully checked, unless Z3 gives up. A list may be longer than N; its elements after the Nth have unknown values.
+
+| Result | Meaning | Output |
+|---|---|---|
+| impossible even with the unknown values | proven for every length | the error or warning |
+| a payload is found and the validator agrees | proven | nothing |
+| neither | only checked up to N | "could not decide" |
+
+- **Redundancy** is also proven for every length if no `SUM` or `COUNT` uses the lists involved and no `FOR EACH` is inside `OR`, `NOT` or an `IF` condition. The body of the `FOR EACH` may also use fields outside every list. A counterexample can then be cut down to one element per level.
+- **Longer payloads:** for rules such as `COUNT(items) <= 100`, try payloads of up to 1,000 elements, trusted only if the validator agrees. Drop this if one honest attempt does not work.
+
+**Replay.** Every payload Z3 finds goes through the real JSON reader and validator. In the conflict and empty-list checks, the rules being tested must all pass; in the redundancy check, only the rule being tested may fail. Anything else is an internal error.
+
+**Where Z3 and the validator differ.**
+- A number JSON cannot write (`3 * d == 1`, `d * d == 2`): ask again with at most 6 digits after the point, else "could not decide".
+- Half of a surrogate pair in a string: excluded.
+- Z3's characters stop at U+2FFFF: "could not decide" for rules that use higher ones.
+
+**Testing "impossible" answers,** which have no payload to replay: random contracts and payloads must not contradict a report; with every variable fixed to a payload's values, Z3 and the validator must agree on each rule; random patterns must agree with the matcher; planted bugs must be caught.
+
+**Details.**
+- Each question to Z3 has 10 seconds, including retries.
+- The encoder is in Rhombus; `z3.rkt` stays in Racket.
+- Four of the agent's earlier contracts can never hold and are left unchanged, because their tests call the parser or validator directly: `numbers`, `literals` and `presence` in stage 1, `no-fields` in stage 2.
 
 ## Build order
 Each stage: plan → user approval → implement with tests → **user verifies** → commit.

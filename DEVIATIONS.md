@@ -55,6 +55,9 @@ The proposal listed only `SUM(x IN l: e)`. `WHERE` is needed for per-item rules 
 **Added a static error: a closed consumer connected to an open producer.**
 An open producer may send fields its contract doesn't list, so a closed consumer can never be guaranteed to accept its payloads.
 
+**Added a static warning: a list that must be empty.**
+If the `FOR EACH` rules contradict each other for every element, the rules can still all hold when the list is empty. The proposal has no error or warning for this, and it is almost certainly a mistake in the contract.
+
 **Z3 `unknown` and timeouts are reported as "could not be decided".**
 The proposal doesn't cover them. They are never reported as passing.
 

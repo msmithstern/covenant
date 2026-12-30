@@ -682,6 +682,7 @@ migrate T v1 -> v2:
 - Fields that are not mentioned are copied unchanged. Copying a missing optional field (`new = old`) leaves the new one missing.
 - A field that v1 declares and v2 does not must be removed if v2 is closed. If v2 is open, it stays as an extra field unless removed.
 - Extra fields of an open v1 are kept, except where v2 is closed or declares that name: then they are dropped. The same goes inside nested objects.
+- A rebuilt object (`{…}`) has only the fields it lists, so undeclared fields inside the old object are dropped.
 - Copying a zoneless `timestamp(assume …)` value writes its offset into the migrated value.
 - A value that may be null or missing can be assigned to a field that cannot be: Z3 decides whether v1's rules rule it out. Inside expressions, guards are still required.
 
@@ -706,9 +707,16 @@ migrate T v1 -> v2:
 | `n = 1`, `n = 2` | `` t.rhm:14:3: duplicate assignment to `n` (first at 13:3) `` |
 | `n = 1`, `remove {n}` | `` t.rhm:14:11: `n` is both assigned and removed `` |
 | `migrate T v1 -> v3` | `` t.rhm:12:9: there is no contract `T` v3 `` |
+| `n = IF b THEN 1` | `` t.rhm:13:18: expected `ELSE`; in a migration, `IF` needs a value for both cases `` |
+| the same, with `ELSE 2` on the next line and no `\` | at the `ELSE`: `` unexpected `ELSE`; to continue a value, end the previous line with `\` `` |
+| `card.brand = "visa"` | `` t.rhm:13:3: `card.brand` cannot be assigned on its own; rebuild the whole object: `card = {…}` `` |
+| `remove {card.brand}` | `` t.rhm:13:11: `card.brand` cannot be removed on its own; rebuild the whole object without it: `card = {…}` `` |
+| `items.price = 1`, `items` a list | `` t.rhm:13:3: `items.price` cannot be assigned on its own; rebuild the whole list: `items = MAP(…)` `` |
+| `remove {items.price}`, `items` a list | `` t.rhm:13:11: `items.price` cannot be removed on its own; rebuild the whole list without it: `items = MAP(…)` `` |
 
 - The first five errors are followed by the whole payload on its own line, `  v1 payload: {"n": 1}`, and for a migration also `  migrated: {"n": 1}`. For the two about an open v1, the payload includes an undeclared field: `  v1 payload: {"n": 1, "note": 5}`.
 - "Only because v1 is open" means that the check would pass if v1 were closed. Both suggested fixes then work. A nested field is named by its path (`card.note`, `items[].note`). If v2 is closed, the second message is used. If the check would fail anyway, the ordinary message is used.
+- For a deeper field such as `card.issuer.name`, the message still suggests rebuilding the top-level field: `card = {…}`.
 - Messages for cases not in the table are proposed with the stage plan.
 
 **Test format.**

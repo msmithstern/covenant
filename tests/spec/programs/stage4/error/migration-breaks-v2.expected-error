@@ -1,0 +1,1 @@
+migration-breaks-v2.rhm:17:1: the migration of `Grades` v1 -> v2 can break v2: rule `COUNT(exams) == 3` (16:5) can fail

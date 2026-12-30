@@ -1,0 +1,1 @@
+migration-required.rhm:5:1: `Order` v1 is open, so it also accepts an undeclared `discount` of any type, but v2 declares `discount` as int; add `migrate Order v1 -> v2`, which drops the undeclared `discount`, or make v1 closed

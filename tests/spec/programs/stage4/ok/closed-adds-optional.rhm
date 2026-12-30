@@ -1,0 +1,8 @@
+#lang covenant
+closed contract Order v1:
+  fields:
+    total: int
+closed contract Order v2:
+  fields:
+    total: int
+    optional discount: int

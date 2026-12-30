@@ -1,0 +1,19 @@
+#lang covenant
+contract Grades v1:
+  fields:
+    exam1: int
+    exam2: int
+    exam3: int
+  rules:
+    exam1 > 0 AND exam1 < 100
+    exam2 > 0 AND exam2 < 100
+    exam3 > 0 AND exam3 < 100
+contract Grades v2:
+  fields:
+    exams: list(int)
+  rules:
+    FOR EACH x IN exams: x > 0 AND x < 100
+    COUNT(exams) == 3
+migrate Grades v1 -> v2:
+  exams = [exam1, exam2]
+  remove {exam1, exam2, exam3}

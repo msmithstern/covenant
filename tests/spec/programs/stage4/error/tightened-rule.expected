@@ -1,0 +1,1 @@
+error rule in v2 tighter than v1 so v2 does not accept everything that v1 accepted. migration required. 

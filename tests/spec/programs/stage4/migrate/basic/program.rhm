@@ -1,0 +1,21 @@
+#lang covenant
+contract Grades v1:
+  fields:
+    student: string
+    exam1: int
+    exam2: int
+    exam3: int
+  rules:
+    exam1 > 0 AND exam1 < 100
+    exam2 > 0 AND exam2 < 100
+    exam3 > 0 AND exam3 < 100
+contract Grades v2:
+  fields:
+    student: string
+    final_grade: enum {"A", "B", "C", "NC"}
+migrate Grades v1 -> v2:
+  final_grade = IF exam1 + exam2 + exam3 >= 270 THEN "A" \
+                ELSE IF exam1 + exam2 + exam3 >= 240 THEN "B" \
+                ELSE IF exam1 + exam2 + exam3 >= 210 THEN "C" \
+                ELSE "NC"
+  remove {exam1, exam2, exam3}

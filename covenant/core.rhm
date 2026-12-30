@@ -15,6 +15,7 @@ export:
   IsNull IsMissing In Matches ExactlyOne ForEach Sum Count
   type_name
   core_datum
+  expr_datum
   program_contracts
 
 // A position in a file; lines and columns count from 1.

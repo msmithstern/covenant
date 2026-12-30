@@ -1,0 +1,156 @@
+#lang rhombus
+
+// For tests/unit/z3-agrees-test.rkt.
+//
+//   agreement(contract, payload, bound)
+//
+// Fixes every Z3 variable to the value it has in `payload`, and compares what
+// the formula of each rule then says with what the validator says. Gives a
+// Racket list with one string per rule:
+//
+//   "agree"      Z3 can only give the validator's result
+//   "allowed"    a list is longer than the bound; Z3 can give the validator's
+//                result, but others too, because of the unknown rest
+//   "holds" or "fails", then the rule: what the validator says, but Z3 rules
+//                out. This is a bug in the encoding.
+//
+//   impossible(contract, bound)
+//
+// Asks the questions of the static checks, and gives a Racket list of those
+// answered "impossible", each as
+// [kind, the rules assumed, the rule that would fail or the list's path].
+//
+//   contradicts(contract, claim, payload)
+//
+// Whether the payload shows that such an answer is wrong.
+//
+//   regex_agrees(regex, texts, matches)
+
+import:
+  lib("covenant/core.rhm") open
+  lib("covenant/encode.rhm") open
+  lib("covenant/check.rhm") open
+  lib("covenant/validate.rhm") open
+  lib("covenant/timestamp.rhm") open
+  lib("covenant/z3.rkt") open
+  lib("covenant/json.rkt") as json
+
+export:
+  agreement
+  impossible
+  contradicts
+  claim_text
+  regex_agrees
+
+fun agreement(c :: Contract, payload, bound :: Int) :: PairList:
+  let results:
+    for List (r :: Rule: c.rules):
+      let fails = rule_fails(r, c, payload)
+      let q = encode(c.fields, [r], #false, bound)
+      let opposite = encode(c.fields, [Rule(r.src, r.name, Not(r.body.src, r.body))], #false, bound)
+      let [same, other] = if fails | [opposite, q] | [q, opposite]
+      fun possible(q :: Query) :: Boolean:
+        let answer = covenant_z3_run(q.text +& fixed(q.payload, payload), "", 10)
+        match answer
+        | "sat": #true
+        | "unsat": #false
+        | ~else: error("Z3 said " +& answer)
+      cond
+      | !possible(same): (if fails | "fails: " | "holds: ") +& r.body.src.text
+      | possible(other): "allowed"
+      | ~else: "agree"
+  PairList[& results]
+
+// Assertions that every variable has its value in the payload.
+fun fixed(slots :: Map, object) :: String:
+  let texts:
+    for List ((name, s :: Slot): slots):
+      let member:
+        PairList.to_list(json.#{json-object-members}(object)).find(fun (m):
+                                                                      json.#{json-member-key}(m) == name)
+      (if s.present == "true" | "" | say(s.present, if member | "true" | "false"))
+        +& (if member | fixed_value(s, json.#{json-member-value}(member)) | "")
+  String.append(& texts)
+
+fun say(variable :: String, value :: String) :: String:
+  "(assert (= " +& variable +& " " +& value +& "))\n"
+
+fun fixed_value(s :: Slot, node) :: String:
+  let is_null = json.#{json-null?}(node)
+  (if s.is_null == "false" | "" | say(s.is_null, if is_null | "true" | "false"))
+    +& (if is_null
+        | ""
+        | match s.content
+          | Scalar(v, sort): say(v, scalar(s.type, sort, node))
+          | Members(slots): fixed(slots, node)
+          | Opaque(): ""
+          | Unlisted(len): say(len, to_string(items(node).length()))
+          | Elements(len, slots):
+              let texts:
+                for List (e: items(node), s: slots): fixed_value(s, e)
+              say(len, to_string(items(node).length())) +& String.append(& texts))
+
+fun items(node) :: List: PairList.to_list(json.#{json-list-items}(node))
+
+fun scalar(type :: Type, sort :: String, node) :: String:
+  cond
+  | json.#{json-bool?}(node): (if json.#{json-bool-value}(node) | "true" | "false")
+  | json.#{json-number?}(node): number(json.#{json-number-value}(node), sort)
+  | ~else:
+      let text = json.#{json-string-value}(node)
+      match type
+      | TTimestamp(assumed): number(read_timestamp(text, assumed), "Real")
+      | ~else: covenant_smt_string(text)
+
+// Whether Z3 and the matcher agree on all of `texts`.
+fun regex_agrees(regex, texts :: PairList, matches :: PairList) :: Boolean:
+  let claims:
+    for List (t: texts, m: matches):
+      let claim = "(str.in_re " +& covenant_smt_string(t) +& " " +& regex_term(regex) +& ")"
+      if m | claim | "(not " +& claim +& ")"
+  let answer = covenant_z3_run("(assert (not (and true " +& String.join(claims, " ") +& ")))", "", 10)
+  answer == "unsat"
+
+class Claim(assumed :: List, goal)
+
+fun impossible(c :: Contract, bound :: Int) :: PairList:
+  let paths:
+    for values(paths = []) (r :: Rule: c.rules):
+      each p: looped_lists(r.body, {})
+      if paths.contains(p) | paths | paths.add(p)
+  let claims = ([Claim(c.rules, #false)]
+                  ++ (for List (p: paths): Claim(c.rules, HasElement(p)))
+                  ++ (for List (r: c.rules): Claim(c.rules.remove(r), RuleFails(r))))
+  let found:
+    for List (claim :: Claim: claims):
+      keep_when ask("random", c, claim.assumed, claim.goal, bound) is_a Impossible
+      claim
+  PairList[& found]
+
+fun contradicts(c :: Contract, claim :: Claim, payload) :: Boolean:
+  (for all (r: claim.assumed): !rule_fails(r, c, payload))
+    && (match claim.goal
+        | RuleFails(r): rule_fails(r, c, payload)
+        | HasElement(path): has_item(payload, path)
+        | ~else: #true)
+
+// Whether the list at `path` has an element anywhere in the payload.
+fun has_item(node, path :: List) :: Boolean:
+  match path
+  | []: json.#{json-list?}(node) && items(node) != []
+  | ["[]", & more]:
+      json.#{json-list?}(node) && (for any (e: items(node)): has_item(e, more))
+  | [name, & more]:
+      (json.#{json-object?}(node)
+         && (for any (m: PairList.to_list(json.#{json-object-members}(node))):
+               json.#{json-member-key}(m) == name
+                 && has_item(json.#{json-member-value}(m), more)))
+
+fun claim_text(claim :: Claim) :: String:
+  let goal:
+    match claim.goal
+    | RuleFails(r): "that rule `" +& (r :: Rule).body.src.text +& "` fails"
+    | HasElement(path): "an element in " +& String.join(path, ".")
+    | ~else: "all of them"
+  ("impossible: " +& goal +& ", with "
+     +& String.join(claim.assumed.map(fun (r :: Rule): "`" +& r.body.src.text +& "`"), ", "))

@@ -1,0 +1,1 @@
+warning: redundant.rhm:7:5: rule `n > 0` is redundant: `n > 5` (8:5) already implies it

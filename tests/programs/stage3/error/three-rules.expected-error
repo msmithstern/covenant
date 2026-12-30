@@ -1,0 +1,1 @@
+three-rules.rhm:9:5: rule `n < 0` can never hold together with `n > m` (7:5) and `m > 0` (8:5)

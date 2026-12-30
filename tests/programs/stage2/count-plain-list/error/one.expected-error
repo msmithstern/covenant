@@ -1,0 +1,1 @@
+one.json:1:10: rule `COUNT(bare) == 2` failed (COUNT(bare) = 1)

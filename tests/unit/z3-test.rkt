@@ -81,6 +81,10 @@
 (let ([a (covenant_z3_run "(declare-const s String)(assert (= s \"A\\\"B\"))" "s" 5)])
   (check-true (string-prefix? a "error ") (format "C-style escape is rejected: ~a" a)))
 
+;; Z3's strings can hold half of a surrogate pair; Racket's cannot.
+(check-equal? (covenant_z3_run "(declare-const s String)(declare-const x Int)(assert (= x 1))(assert (str.in_re s (re.range \"\\u{d800}\" \"\\u{dfff}\")))" "s x" 5)
+              "sat\ns ?\nx 1")
+
 ;; ----- lookup -----
 
 (check-exn #rx"z3 was not found at COVENANT_Z3=/nonexistent/z3"

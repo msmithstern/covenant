@@ -13,7 +13,7 @@
 //   parse_regex(text)  ->  a Regex, or a String saying what is wrong
 //
 // The Regex is a tree. `matches_whole` matches a string against it, and
-// stage 3 will translate the same tree to a Z3 term.
+// encode.rhm translates the same tree to a Z3 term.
 //
 //   matches_whole(regex, text)  ->  whether the pattern matches all of text
 //

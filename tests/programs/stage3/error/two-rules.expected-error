@@ -1,0 +1,1 @@
+two-rules.rhm:9:5: rule `n < 3` can never hold together with `big` (7:5)

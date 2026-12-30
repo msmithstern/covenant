@@ -1,0 +1,11 @@
+#lang covenant
+contract T v1:
+  fields:
+    orders:
+      list:
+        items:
+          list:
+            qty: int
+  rules:
+    bad: FOR EACH o IN orders: FOR EACH i IN o.items: i.qty > 0 AND i.qty < 0
+    some: FOR EACH o IN orders: COUNT(o.items) > 0

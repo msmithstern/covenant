@@ -1,0 +1,9 @@
+#lang covenant
+contract T v1:
+  fields:
+    items:
+      list:
+        qty: int
+  rules:
+    SUM(i IN items: i.qty) > 5
+    SUM(i IN items: i.qty) > 0

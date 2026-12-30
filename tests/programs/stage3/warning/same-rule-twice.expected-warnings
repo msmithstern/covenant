@@ -1,0 +1,1 @@
+warning: same-rule-twice.rhm:8:5: rule `n > 0` is redundant: `n > 0` (7:5) already implies it

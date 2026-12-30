@@ -1,0 +1,7 @@
+#lang covenant
+contract T v1:
+  fields:
+    xs: list(int)
+  rules:
+    FOR EACH a IN xs: a == 1
+    FOR EACH a IN xs: FOR EACH b IN xs: a == b

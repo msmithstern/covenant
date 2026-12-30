@@ -1,0 +1,1 @@
+warning: nullable-list.rhm:6:5: rule `IF tags IS NOT NULL THEN FOR EACH t IN tags: t == "a" AND t == "b"` can never hold for any element, so `tags` must be empty

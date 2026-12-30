@@ -1,0 +1,10 @@
+#lang covenant
+contract T v1:
+  fields:
+    items:
+      list:
+        qty: int
+  rules:
+    FOR EACH i IN items: 0 <= i.qty <= 1
+    SUM(i IN items WHERE i.qty == 0: 1) == 10
+    SUM(i IN items WHERE i.qty == 1: 1) == 3

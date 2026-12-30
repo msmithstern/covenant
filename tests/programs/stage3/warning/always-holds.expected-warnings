@@ -1,0 +1,1 @@
+warning: always-holds.rhm:7:5: rule `n == n` is redundant: it always holds

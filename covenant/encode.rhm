@@ -1,0 +1,626 @@
+#lang rhombus
+
+// Translates questions about a contract's rules into formulas for Z3, and
+// Z3's answers back into payloads.
+//
+//   encode(fields, assumed, goal, bound)  ->  a Query
+//   payload_text(query, model)            ->  a payload as JSON text
+//
+// A question is: is there a payload that satisfies every rule in `assumed`,
+// and also the `goal`? check.rhm decides what to ask and what the answers
+// mean.
+//
+// ---------------------------------------------------------------------
+// 1. A payload as Z3 variables
+//
+// Z3 looks for values of variables that make a formula true. So "a payload"
+// must become a fixed set of variables. Each field becomes a `Slot`:
+//
+//   amount: int             one Int variable
+//   refunded_at: timestamp? a Real (seconds since 1970) and a Bool, "is null"
+//   optional note: string   a String and a Bool, "is present"
+//   items: list(int)        an Int for the length, and N Int variables for
+//                           the first N elements (N is the bound, usually 5)
+//
+// The value of a null or missing field is left free. That is safe: the type
+// checker allows a rule to use the value only behind a guard, so when the
+// field is null, the value cannot change the result.
+//
+// ---------------------------------------------------------------------
+// 2. Lists of any length
+//
+// Only the first N elements have variables, but a list can be longer. What
+// a rule says about the elements after the Nth is stood in for by one
+// "rest" variable:
+//
+//   FOR EACH i IN items: i.qty > 0
+//     rest AND (0 < len => qty0 > 0) AND ... AND (4 < len => qty4 > 0)
+//     where `rest` means "it holds for every element after the 5th"
+//
+//   SUM(i IN items: i.qty)
+//     rest + (if 0 < len then qty0 else 0) + ...
+//     where `rest` is the sum over the elements after the 5th
+//
+// If the list has at most N elements, nothing is left over: `rest` is true
+// (or 0), and the formula says exactly what the rule says. For a longer
+// list, there are three ways to treat `rest`, called lengths below:
+//
+//   short    no list is longer than N. Exact, but says nothing about longer
+//            lists.
+//   any      a list can have any length, and for a longer one `rest` can be
+//            anything at all.
+//   copies   a list can be longer, but every element after the Nth is a copy
+//            of the Nth. Exact, for that kind of payload.
+//
+// WHY "ANY" PROVES THINGS FOR EVERY LENGTH. Take any real payload, however
+// long its lists. Give the variables the values of its first N elements, and
+// give each `rest` the value it really has for the others. Then the formula
+// is true exactly when the rules hold for that payload. So every real
+// payload is among the possibilities Z3 considers. If Z3 answers
+// "impossible", there is no such payload, of any length.
+//
+// The reverse is not true: Z3 may choose a `rest` that no real elements
+// could produce. So "possible" under `any` proves nothing. A payload is
+// believed only under `short` or `copies`, and only after the validator
+// agrees (check.rhm).
+//
+// The same SUM or FOR EACH written twice has the same `rest` both times.
+// Otherwise `SUM(...) > 5` would not imply `SUM(...) > 0`: Z3 could choose
+// one `rest` for the first and a different one for the second.
+//
+// ---------------------------------------------------------------------
+// 3. A rule that fails, and "the first element"
+//
+// To show that a rule is redundant, we ask for a payload where it fails and
+// the others hold. If `FOR EACH i IN items: i.qty > 0` fails, some element
+// has a bad qty. Which one? It could be the 80th, and then all we have is
+// `rest = false`, which Z3 can always choose.
+//
+// But no rule can see the order of a list: FOR EACH, SUM and COUNT give the
+// same result however the elements are arranged. So take the payload where
+// the 80th element is bad, and swap it with the first. Every rule gives the
+// same result as before. So if there is a payload where some element is bad,
+// there is one where the first is bad, and it is enough to look for that.
+//
+// WHERE THIS WOULD GO WRONG. With two loops over the same list,
+//
+//   FOR EACH a IN xs: FOR EACH b IN xs: a == b
+//
+// this can be done only once. If a and b are both "the first element", they
+// are the same element, a == b always holds, and the rule would wrongly be
+// "proven" redundant. The second loop's element is either the one already
+// chosen, or a different one, which can be swapped into second place. So for
+// b we try positions 0 and 1. A third loop tries 0, 1 and 2, and so on:
+// every position already used, and one new one.
+//
+// What counts is the actual list, not its name: `o.items` and `p.items` are
+// the same list when o and p are the same order. `used` in `fails` counts
+// the positions taken for each actual list.
+//
+// If a rule has more loops over one list than there are variables for (N),
+// the argument does not cover it. Then `fails` uses the plain negation, with
+// its unknown `rest`, which usually ends in "could not decide".
+//
+// `fails` follows a rule in the same way as `failures` in validate.rhm.
+// ---------------------------------------------------------------------
+
+import:
+  "core.rhm" open
+  "regex.rhm" open
+  "timestamp.rhm" open
+  "validate.rhm" open
+  "z3.rkt" open
+  lib("racket/base.rkt") as base
+
+export:
+  Query
+  RuleFails HasElement
+  encode
+  payload_text
+  uses_high_characters
+  enum_uses_high_characters
+  Slot Scalar Members Elements Unlisted Opaque
+  most_elements
+  // for the tests
+  number regex_term
+
+// Goals, besides #false for none.
+class RuleFails(rule :: Rule)
+// The list at `path` has an element, such as ["orders", "[]", "items"]:
+// some order has an item.
+class HasElement(path :: List)
+
+// The longest list looked for under `copies`.
+def most_elements = 1000
+
+// ------------------------------------------------- the payload's variables
+
+// A place in the payload.
+//   at        where it is, such as "orders[0].items"
+//   present   formulas (Z3 text): whether it is there, and whether it is
+//   is_null   null; "true" or "false" when its type settles that
+//   type      its type without the `?`
+class Slot(at :: String, present :: String, is_null :: String, type :: Type, content)
+
+// What is in a slot, by its type.
+class Scalar(value :: String, sort :: String)       // a variable and its Z3 type
+class Members(slots :: Map)                         // object: name -> Slot
+class Elements(len :: String, slots :: List)        // list(T): the first N
+class Unlisted(len :: String)                       // a plain `list`
+class Opaque()                                      // a plain `object`
+
+// A formula or value in Z3's notation, and its type there.
+class Term(text :: String, sort :: String)
+
+// What has been declared and stated so far while encoding one question.
+//   vars      [name, sort] of every variable
+//   facts     what holds for every payload
+//   short     what else holds under `short`
+//   copies    what else holds under `copies`
+//   writable  asked for when Z3's first answer cannot be written as JSON
+//   rests     the `rest` variables, by the SUM or FOR EACH they belong to
+//   has_lists whether `short` leaves out any payloads: longer lists
+class Encoder(bound :: Int, mutable vars :: List, mutable facts :: List,
+              mutable short :: List, mutable copies :: List,
+              mutable writable :: List, mutable rests :: Map,
+              mutable has_lists :: Boolean):
+  method declare(sort :: String) :: String:
+    let name = "v" +& vars.length()
+    vars := vars.add([name, sort])
+    name
+  method state(fact :: String):
+    facts := facts.add(fact)
+
+// An encoded question. `text` is Z3 input: the declarations and everything
+// that holds under every length. The rest are lines to add to it.
+class Query(text :: String, vars :: List, has_lists :: Boolean,
+            short :: String, copies :: String, writable :: String,
+            payload :: Map)
+
+fun encode(fields :: List, assumed :: List, goal, bound :: Int) :: Query:
+  let enc = Encoder(bound, [], [], [], [], [], {}, #false)
+  let slots = member_slots(fields, "", enc)
+  for (r :: Rule: assumed):
+    enc.state(term(r.body, slots, enc).text)
+  match goal
+  | RuleFails(r): enc.state(fails((r :: Rule).body, slots, {}, enc))
+  | HasElement(path): enc.state(has_element(path, slots))
+  | ~else: #void
+  let declarations:
+    for List ([name, sort]: enc.vars):
+      "(declare-const " +& name +& " " +& sort +& ")\n"
+  Query(String.append(& declarations) +& asserts(enc.facts),
+        enc.vars.map(fun ([name, _]): name), enc.has_lists,
+        asserts(enc.short), asserts(enc.copies), asserts(enc.writable), slots)
+
+fun asserts(facts :: List) :: String:
+  String.append(& (for List (f: facts): "(assert " +& f +& ")\n"))
+
+fun member_slots(fields :: List, at :: String, enc :: Encoder) :: Map:
+  for Map (f :: Field: fields):
+    let inside = if at == "" | f.name | at +& "." +& f.name
+    values(f.name, new_slot(f.type, f.is_optional, inside, enc))
+
+fun new_slot(type :: Type, is_optional :: Boolean, at :: String, enc :: Encoder) :: Slot:
+  let present = if is_optional | enc.declare("Bool") | "true"
+  match type
+  | TNullable(inner): Slot(at, present, enc.declare("Bool"), inner, content(inner, at, enc))
+  | ~else: Slot(at, present, "false", type, content(type, at, enc))
+
+fun content(type :: Type, at :: String, enc :: Encoder):
+  match type
+  | TInt(): Scalar(enc.declare("Int"), "Int")
+  | TDecimal(): Scalar(real(enc), "Real")
+  | TBool(): Scalar(enc.declare("Bool"), "Bool")
+  | TString(): Scalar(string(enc), "String")
+  | TEnum(choices):
+      let v = string(enc)
+      enc.state(any_of(for List (c: choices): equal(v, covenant_smt_string(c))))
+      Scalar(v, "String")
+  | TTimestamp(_):
+      let v = real(enc)
+      enc.state(both("(<= " +& number(first_instant, "Real") +& " " +& v +& ")",
+                     "(< " +& v +& " " +& number(end_of_time, "Real") +& ")"))
+      Scalar(v, "Real")
+  | TObject(fields):
+      if fields | Members(member_slots(fields, at, enc)) | Opaque()
+  | TList(element):
+      let len = enc.declare("Int")
+      enc.state("(<= 0 " +& len +& ")")
+      let at_most_1000 = "(<= " +& len +& " " +& most_elements +& ")"
+      enc.copies := enc.copies.add(at_most_1000)
+      enc.has_lists := #true
+      if element
+      | enc.short := enc.short.add("(<= " +& len +& " " +& enc.bound +& ")")
+        Elements(len, for List (i: 0..enc.bound):
+                        new_slot(element, #false, at +& "[" +& i +& "]", enc))
+      | // Rules can only COUNT it, so its length says everything. The limit
+        // keeps payloads small.
+        enc.short := enc.short.add(at_most_1000)
+        Unlisted(len)
+
+// The years 0000 to 9999. No rule can mention a fixed timestamp, only
+// compare fields, so these limits never decide a result.
+def first_instant = read_timestamp("0000-01-01T00:00:00Z", #false)
+def end_of_time = read_timestamp("9999-12-31T23:59:59Z", #false) + 1
+
+// Z3 can choose 1/3, or an irrational number, which JSON cannot write. If it
+// does, it is asked again for at most 6 digits after the point.
+fun real(enc :: Encoder) :: String:
+  let v = enc.declare("Real")
+  let millionths = enc.declare("Int")
+  enc.writable := enc.writable.add(equal("(* 1000000.0 " +& v +& ")", "(to_real " +& millionths +& ")"))
+  v
+
+// Z3's strings can hold half of a surrogate pair, which is not a character.
+fun string(enc :: Encoder) :: String:
+  let v = enc.declare("String")
+  enc.writable := enc.writable.add("(str.in_re " +& v +& " (re.* (re.union "
+                                     +& "(re.range \"\\u{0}\" \"\\u{d7ff}\") "
+                                     +& "(re.range \"\\u{e000}\" \"\\u{2ffff}\"))))")
+  v
+
+// ------------------------------------------------------- writing formulas
+
+fun both(a :: String, b :: String) :: String: "(and " +& a +& " " +& b +& ")"
+fun negated(a :: String) :: String: "(not " +& a +& ")"
+fun implies(a :: String, b :: String) :: String: "(=> " +& a +& " " +& b +& ")"
+fun equal(a :: String, b :: String) :: String: "(= " +& a +& " " +& b +& ")"
+fun choose(c :: String, a :: String, b :: String) :: String:
+  "(ite " +& c +& " " +& a +& " " +& b +& ")"
+fun all_of(parts :: List) :: String: "(and true " +& String.join(parts, " ") +& ")"
+fun any_of(parts :: List) :: String: "(or false " +& String.join(parts, " ") +& ")"
+
+// Whether a list of length `len` has an element at position `i`.
+fun in_use(i :: Int, len :: String) :: String:
+  "(< " +& i +& " " +& len +& ")"
+
+// An exact number: -5 is "(- 5)", and 617/50 is "(/ 617.0 50.0)".
+fun number(n, sort :: String) :: String:
+  let point = if sort == "Real" | ".0" | ""
+  let size = math.abs(n)
+  let text:
+    if size is_a Int
+    | size +& point
+    | "(/ " +& base.numerator(size) +& ".0 " +& base.denominator(size) +& ".0)"
+  if n < 0 | "(- " +& text +& ")" | text
+
+fun as_real(t :: Term) :: String:
+  if t.sort == "Int" | "(to_real " +& t.text +& ")" | t.text
+
+// Both sides as text of one type: an Int next to a Real becomes a Real.
+fun same_sort(a :: Term, b :: Term) :: List:
+  if a.sort == b.sort
+  | [a.text, b.text, a.sort]
+  | [as_real(a), as_real(b), "Real"]
+
+// ------------------------------------------------------ encoding the rules
+
+// `env` maps every name a rule can start a path with to its Slot: the
+// contract's fields, and the names bound by FOR EACH and SUM.
+
+fun slot_of(p :: Path, env :: Map) :: Slot:
+  for values(s :: Slot = env[p.names[0]]) (name: p.names.drop(1)):
+    (s.content :: Members).slots[name]
+
+fun value_term(p :: Path, env :: Map) :: Term:
+  let Scalar(value, sort) = slot_of(p, env).content
+  Term(value, sort)
+
+// The Z3 term for an expression. Each case says what the same case of
+// `value_of` in validate.rhm computes. There is one difference: Z3's logic
+// does not stop early, but the parts the validator would skip cannot change
+// the result.
+fun term(e :: Expr, env :: Map, enc :: Encoder) :: Term:
+  fun text(e :: Expr) :: String: term(e, env, enc).text
+  fun bool(text :: String) :: Term: Term(text, "Bool")
+  match e
+  | Num(_, v):
+      let sort = if v is_a Int | "Int" | "Real"
+      Term(number(v, sort), sort)
+  | Str(_, v): Term(covenant_smt_string(v), "String")
+  | Bool(_, v): bool(if v | "true" | "false")
+  | p :: Path: value_term(p, env)
+
+  | Arith(_, op, l, r):
+      let [a, b, sort] = same_sort(term(l, env, enc), term(r, env, enc))
+      Term("(" +& op +& " " +& a +& " " +& b +& ")", sort)
+  | Compare(_, op, l, r):
+      let [a, b, _] = same_sort(term(l, env, enc), term(r, env, enc))
+      match op
+      | "==": bool(equal(a, b))
+      | "!=": bool(negated(equal(a, b)))
+      | ~else: bool("(" +& op +& " " +& a +& " " +& b +& ")")
+
+  | And(_, l, r, _): bool(both(text(l), text(r)))
+  | Or(_, l, r): bool("(or " +& text(l) +& " " +& text(r) +& ")")
+  | Not(_, a): bool(negated(text(a)))
+  | If(_, c, b): bool(implies(text(c), text(b)))
+
+  | IsNull(_, p): bool(slot_of(p, env).is_null)
+  | IsMissing(_, p): bool(negated(slot_of(p, env).present))
+  | In(_, p, choices):
+      let value = value_term(p, env)
+      bool(any_of(for List (c: choices):
+                    let [a, b, _] = same_sort(value, term(c, env, enc))
+                    equal(a, b)))
+  | Matches(_, p, _, regex):
+      bool("(str.in_re " +& value_term(p, env).text +& " " +& regex_term(regex) +& ")")
+  | ExactlyOne(_, paths):
+      let ones:
+        for List (p: paths):
+          let s = slot_of(p, env)
+          choose(both(s.present, negated(s.is_null)), "1", "0")
+      bool(equal("(+ 0 " +& String.join(ones, " ") +& ")", "1"))
+
+  | Count(_, l):
+      match slot_of(l, env).content
+      | Elements(len, _): Term(len, "Int")
+      | Unlisted(len): Term(len, "Int")
+  | ForEach(_, name, _, l, body):
+      let list = slot_of(l, env)
+      let Elements(len, slots) = list.content
+      let of_elements:
+        for List (s: slots): term(body, env ++ {name: s}, enc).text
+      let rest = rest_of("FOR EACH", list, "Bool", name, Bool(e.src, #true), body, env, enc,
+                         of_elements[enc.bound - 1])
+      let conditions:
+        for List (t: of_elements, i: 0..): implies(in_use(i, len), t)
+      bool(both(rest, all_of(conditions)))
+  | Sum(_, name, _, l, c, body):
+      let list = slot_of(l, env)
+      let Elements(len, slots) = list.content
+      let terms:
+        for List (s: slots): term(body, env ++ {name: s}, enc)
+      let sort = (terms[0] :: Term).sort
+      let zero = number(0, sort)
+      // What each element adds, if it is there.
+      let of_elements:
+        for List (s: slots, v :: Term: terms):
+          choose(term(c, env ++ {name: s}, enc).text, v.text, zero)
+      let rest = rest_of("SUM", list, sort, name, c, body, env, enc,
+                         of_elements[enc.bound - 1])
+      let added:
+        for List (t: of_elements, i: 0..): choose(in_use(i, len), t, zero)
+      Term("(+ " +& rest +& " " +& String.join(added, " ") +& ")", sort)
+
+// The variable for what `kind` (a FOR EACH or SUM over `list`) gives for the
+// elements after the Nth. `last` is what it gives for the Nth.
+fun rest_of(kind :: String, list :: Slot, sort :: String, name :: String,
+            condition :: Expr, body :: Expr, env :: Map, enc :: Encoder,
+            last :: String) :: String:
+  let key = [kind, list.at, unnamed(expr_datum(condition), name, env), unnamed(expr_datum(body), name, env)]
+  let known = enc.rests.get(key, #false)
+  if known
+  | known
+  | let rest = enc.declare(sort)
+    enc.rests := enc.rests ++ {key: rest}
+    let len = (list.content :: Elements).len
+    let is_longer = "(< " +& enc.bound +& " " +& len +& ")"
+    let more = Term("(- " +& len +& " " +& enc.bound +& ")", "Int")
+    let is_bool = sort == "Bool"
+    // Nothing is left over in a list of at most N elements.
+    enc.state(implies(negated(is_longer), equal(rest, if is_bool | "true" | number(0, sort))))
+    // Copies of the Nth element: if the condition holds for that one, it
+    // holds for them, and each adds the same to a sum.
+    let of_copies:
+      cond
+      | is_bool: "true"
+      | sort == "Real": "(* " +& as_real(more) +& " " +& last +& ")"
+      | ~else: "(* " +& more.text +& " " +& last +& ")"
+    enc.copies := enc.copies.add(implies(is_longer, equal(rest, of_copies)))
+    rest
+
+// `d` is an expression in the core notation. Two loops share a `rest` only
+// if these are equal, so it must say exactly what is computed. Bound names
+// are replaced by what they stand for: `own`, the loop's own, by "each", and
+// an outer one by its element, such as "orders[0]".
+fun unnamed(d, own :: String, env :: Map):
+  if d is_a PairList
+  | let parts = PairList.to_list(d)
+    if parts != [] && parts[0] == #'path
+    | let name = to_string(parts[1])
+      let start:
+        cond
+        | name == own: "each"
+        | env.has_key(name): (env[name] :: Slot).at
+        | ~else: name   // bound inside this loop
+      [#'path, start, & parts.drop(2)]
+    | parts.map(fun (part): unnamed(part, own, env))
+  | d
+
+// ------------------------------------------------------------- the goals
+
+// A formula for: the rule fails. See part 3 at the top. `used` says how many
+// positions of each actual list have been taken by loops around this one.
+fun fails(e :: Expr, env :: Map, used :: Map, enc :: Encoder) :: String:
+  match e
+  | And(_, l, r, _): "(or " +& fails(l, env, used, enc) +& " " +& fails(r, env, used, enc) +& ")"
+  | If(_, c, b): both(term(c, env, enc).text, fails(b, env, used, enc))
+  | ForEach(_, name, _, l, body):
+      let list = slot_of(l, env)
+      let Elements(len, slots) = list.content
+      let taken :: Int = used.get(list.at, 0)
+      if taken >= enc.bound
+      | negated(term(e, env, enc).text)
+      | // Any position already taken, or one new one.
+        any_of(for List (i: 0..=taken):
+                 both(in_use(i, len),
+                      fails(body, env ++ {name: slots[i]},
+                            used ++ {list.at: math.max(taken, i + 1)}, enc)))
+  | ~else: negated(term(e, env, enc).text)
+
+// A formula for: the list at `path` has an element. An outer list needs an
+// element that contains it, and that can again be the first.
+fun has_element(path :: List, fields :: Map) :: String:
+  fun usable(s :: Slot) :: String: both(s.present, negated(s.is_null))
+  fun follow(s :: Slot, path :: List) :: String:
+    match [s.content, path]
+    | [Elements(len, slots), []]: both(usable(s), in_use(0, len))
+    | [Elements(len, slots), ["[]", & more]]:
+        both(both(usable(s), in_use(0, len)), follow(slots[0], more))
+    | [Members(slots), [name, & more]]: both(usable(s), follow(slots[name], more))
+  follow(fields[path[0]], path.drop(1))
+
+// -------------------------------------------------------------- patterns
+
+// The Z3 regex for a pattern. Both this and `matches_whole` start from the
+// tree that `parse_regex` built, and match the whole string.
+fun regex_term(r :: Regex) :: String:
+  match r
+  | RxEmpty(): "(str.to_re \"\")"
+  | RxAny(): "re.allchar"
+  | RxClass(is_negated, ranges):
+      let pieces:
+        for List ([first, last]: ranges):
+          "(re.range " +& covenant_smt_string(to_string(first)) +& " "
+            +& covenant_smt_string(to_string(last)) +& ")"
+      let inside = if pieces.length() == 1 | pieces[0] | "(re.union " +& String.join(pieces, " ") +& ")"
+      // `re.comp` alone would also allow strings that are not one character.
+      if is_negated | "(re.inter re.allchar (re.comp " +& inside +& "))" | inside
+  | RxSeq(left, right): "(re.++ " +& regex_term(left) +& " " +& regex_term(right) +& ")"
+  | RxAlt(left, right): "(re.union " +& regex_term(left) +& " " +& regex_term(right) +& ")"
+  | RxRepeat(arg, least, most):
+      let a = regex_term(arg)
+      cond
+      | most: "((_ re.loop " +& least +& " " +& most +& ") " +& a +& ")"
+      | least == 0: "(re.* " +& a +& ")"
+      | ~else: "(re.++ ((_ re.^ " +& least +& ") " +& a +& ") (re.* " +& a +& "))"
+
+// Z3's last character is U+2FFFF. It can stand for all the higher ones, as
+// long as no rule tells any of them apart. A rule that mentions U+2FFFF or
+// anything above it might, so it is not given to Z3.
+fun is_high(c :: Char) :: Boolean: c.to_int() >= 0x2FFFF
+
+fun has_high(s :: String) :: Boolean:
+  for any (c: s): is_high(c)
+
+fun uses_high_characters(e :: Expr) :: Boolean:
+  fun some(es :: List): for any (e: es): uses_high_characters(e)
+  match e
+  | Str(_, v): has_high(v)
+  | Matches(_, _, _, regex): regex_uses_high(regex)
+  | In(_, _, choices): some(choices)
+  | Arith(_, _, l, r): some([l, r])
+  | Compare(_, _, l, r): some([l, r])
+  | And(_, l, r, _): some([l, r])
+  | Or(_, l, r): some([l, r])
+  | Not(_, a): some([a])
+  | If(_, c, b): some([c, b])
+  | ForEach(_, _, _, _, body): some([body])
+  | Sum(_, _, _, _, c, body): some([c, body])
+  | ~else: #false
+
+fun regex_uses_high(r :: Regex) :: Boolean:
+  match r
+  | RxClass(_, ranges): (for any ([_, last]: ranges): is_high(last))
+  | RxSeq(left, right): regex_uses_high(left) || regex_uses_high(right)
+  | RxAlt(left, right): regex_uses_high(left) || regex_uses_high(right)
+  | RxRepeat(arg, _, _): regex_uses_high(arg)
+  | ~else: #false
+
+fun enum_uses_high_characters(t) :: Boolean:
+  match t
+  | TEnum(choices): (for any (c: choices): has_high(c))
+  | TNullable(inner): enum_uses_high_characters(inner)
+  | TObject(fields) when fields:
+      (for any (f :: Field: fields): enum_uses_high_characters(f.type))
+  | TList(element) when element: enum_uses_high_characters(element)
+  | ~else: #false
+
+// ------------------------------------------------------ Z3's answer as JSON
+
+// Thrown (and caught in `payload_text`) when a value cannot be written.
+class NotWritable()
+
+// The payload that `model` describes, as JSON text, or #false if it holds a
+// number JSON cannot write or half a surrogate pair, or is very large.
+// `model` maps a variable to its value, or to #void if Z3 gave none that
+// Racket can hold.
+fun payload_text(q :: Query, model :: Map) :: maybe(String):
+  try:
+    let too_large = 10 * most_elements
+    when element_count(q.payload.values(), model) > too_large | throw NotWritable()
+    object_text(q.payload, model)
+    ~catch _ :: NotWritable: #false
+
+fun holds_in(formula :: String, model :: Map) :: Boolean:
+  match formula
+  | "true": #true
+  | "false": #false
+  | v: model[v]
+
+fun is_used(s :: Slot, model :: Map) :: Boolean:
+  holds_in(s.present, model) && !holds_in(s.is_null, model)
+
+// How many list elements the payload has, including nested ones.
+fun element_count(slots, model :: Map) :: Int:
+  for values(n = 0) (s :: Slot: slots):
+    n + (if !is_used(s, model)
+         | 0
+         | match s.content
+           | Members(inside): element_count(inside.values(), model)
+           | Unlisted(len): model[len]
+           | Elements(len, inside):
+               let written :: Int = model[len]
+               let last = inside.length() - 1
+               let copies = math.max(0, written - inside.length())
+               (written + element_count(inside.take(math.min(written, inside.length())), model)
+                  + (if copies > 0 | copies * element_count([inside[last]], model) | 0))
+           | ~else: 0)
+
+fun object_text(slots :: Map, model :: Map) :: String:
+  let members:
+    for List ((name, s :: Slot): slots):
+      keep_when holds_in(s.present, model)
+      "\"" +& name +& "\": " +& slot_text(s, model)
+  "{" +& String.join(members, ", ") +& "}"
+
+fun slot_text(s :: Slot, model :: Map) :: String:
+  if holds_in(s.is_null, model)
+  | "null"
+  | match s.content
+    | Scalar(v, _): scalar_text(s.type, model[v])
+    | Members(slots): object_text(slots, model)
+    | Opaque(): "{}"
+    | Unlisted(len): list_text(for List (i: 0..model[len]): "null")
+    | Elements(len, slots):
+        // After the Nth element come copies of it.
+        let last = slots.length() - 1
+        let written:
+          for List (i: 0..math.min(model[len], slots.length())): slot_text(slots[i], model)
+        list_text(for List (i: 0..model[len]): written[math.min(i, last)])
+
+fun list_text(elements :: List) :: String:
+  "[" +& String.join(elements, ", ") +& "]"
+
+fun scalar_text(type :: Type, value) :: String:
+  cond
+  | value == #void: throw NotWritable()
+  | value is_a ReadableString: string_text(value.to_string())
+  | value is_a Boolean: (if value | "true" | "false")
+  | !digits_end(value): throw NotWritable()
+  | type is_a TTimestamp: "\"" +& timestamp_text(value) +& "\""
+  | ~else: decimal_text(value)
+
+// Whether an exact number can be written with finitely many digits: its
+// denominator is a product of 2s and 5s.
+fun digits_end(n) :: Boolean:
+  fun without(d :: Int, factor :: Int) :: Int:
+    if d mod factor == 0 | without(d div factor, factor) | d
+  without(without(base.denominator(n), 2), 5) == 1
+
+fun string_text(s :: String) :: String:
+  let written:
+    for List (c: s):
+      cond
+      | c == Char"\"": "\\\""
+      | c == Char"\\": "\\\\"
+      | c.to_int() < 0x20: control_text(c.to_int())
+      | ~else: to_string(c)
+  "\"" +& String.append(& written) +& "\""
+
+// A control character as \u00XX.
+fun control_text(n :: Int) :: String:
+  let hex = "0123456789abcdef"
+  "\\u00" +& hex[n div 16] +& hex[n mod 16]

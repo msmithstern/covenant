@@ -1,0 +1,1 @@
+names-only-needed-rules.rhm:9:5: rule `n < 3` can never hold together with `n > 6` (8:5)

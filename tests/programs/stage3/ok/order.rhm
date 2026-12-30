@@ -1,0 +1,36 @@
+#lang covenant
+
+contract Order v1:
+  fields:
+    order_id: string
+    status: enum {"pending", "shipped", "delivered", "cancelled"}
+    ordered_at: timestamp
+    shipped_at: timestamp?
+    delivered_at: timestamp?
+    shipping_method: enum {"ground", "express", "pickup"}
+    carrier: string?
+    tracking_number: string?
+    shipping_address: object?
+    items:
+      list:
+        sku: string
+        price: int
+        quantity: int
+    shipping: int
+    tax: int
+    discount: int
+    total: int
+  rules:
+    order_id MATCHES "ord_.*"
+    // a shipped order needs a carrier and tracking number
+    IF status == "shipped" THEN carrier IS NOT NULL AND tracking_number IS NOT NULL \
+                                AND shipped_at IS NOT NULL
+    // timestamps happen in order
+    IF shipped_at IS NOT NULL THEN shipped_at >= ordered_at
+    IF delivered_at IS NOT NULL THEN shipped_at IS NOT NULL AND delivered_at >= shipped_at
+    // pickup orders have no shipping address
+    IF shipping_method == "pickup" THEN shipping_address IS NULL
+    // every item has a positive quantity and non-negative price
+    FOR EACH item IN items: item.quantity > 0 AND item.price >= 0
+    // total must match the line items plus fees
+    total == SUM(item IN items: item.price * item.quantity) + shipping + tax - discount

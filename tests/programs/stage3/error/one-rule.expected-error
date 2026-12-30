@@ -1,0 +1,1 @@
+one-rule.rhm:7:5: rule `n > 5 AND n < 3` can never hold

@@ -1,0 +1,1 @@
+warning: very-long-plain-list.rhm:6:5: could not decide whether rule `COUNT(bare) == 5000` can hold with the rules before it (checked lists of up to 5 elements)

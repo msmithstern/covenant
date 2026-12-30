@@ -50,6 +50,8 @@ covenant/        the language, installed as package "covenant" (--link)
   types.rhm      names, types and narrowing (stage 1)
   timestamp.rhm  timestamp text -> an exact instant (stage 2)
   validate.rhm   checks a payload: fields, then rules (stage 2)
+  encode.rhm     questions about rules -> Z3 formulas, and Z3's answers -> payloads (stage 3)
+  check.rhm      conflicts, empty lists, redundancy; replays every payload (stage 3)
 tests/
   spec/          tests written by the user (the agent never edits these)
     json/ok/ json/error/ positions.txt   stage 0 (see tests/spec/README.md)
@@ -59,8 +61,8 @@ tests/
     programs/stage2/CONTRACT/  contract.rhm, ok/ and error/ payloads (see Stage 2 validation)
     programs/stage3/  ok/, warning/ and error/ programs (see Stage 3 checks)
   json/          the agent's JSON tests, same layout as spec/json/
-  unit/          unit tests (raco test)
-  programs/stage1/ stage2/  the agent's tests, same layout as in spec/programs/
+  unit/          unit tests (raco test); helpers/ holds code they share
+  programs/stage1/ stage2/ stage3/  the agent's tests, same layout as in spec/programs/
   programs/pass/ fail/ runfail/   with .expected / .expected-error / .expected-warnings
   fixtures/      payloads, fake z3 scripts
   run-tests.rkt  test runner (from Tally)
@@ -569,7 +571,7 @@ programs/stage3/
   error/NAME.rhm + NAME.expected-error
 ```
 
-An optional `NAME.env` can point `COVENANT_Z3` to a fake Z3, so that "could not decide" tests do not depend on timing.
+An optional `NAME.env` can point `COVENANT_Z3` to a fake Z3, so that "could not decide" tests do not depend on timing. The stage 1 `ok` programs also go through `raco make`, where they may print stage 3 warnings.
 
 **Messages.** Each contract declares only the fields shown, starting at line 4, so the first rule is at the line after `rules:`. `n` and `m` are ints and both declared (first rule at 7:5). `items` is a `list:` with `qty: int` (8:5), followed by `limit: int` or `flag: bool` where used (9:5). `orders` is a `list:` whose `items` is such a list (10:5). Warnings start with `warning: `.
 
@@ -592,10 +594,10 @@ An optional `NAME.env` can point `COVENANT_Z3` to a fake Z3, so that "could not 
 | empty-list check undecided | `` warning: t.rhm:8:5: could not decide whether `items` must be empty `` |
 | redundancy check undecided | `` warning: t.rhm:7:5: could not decide whether rule `…` is redundant `` |
 
-The last three end with ` (checked lists of up to 5 elements)` when the list bound is the reason. A rule is shown by its name, or by its text if it has none. All warnings are printed in file order.
+The last three end with ` (checked lists of up to 5 elements)` when the list bound is the reason (`1 element` for a bound of 1). When several rules are needed, a redundancy warning ends `` `n > 5` (7:5) and `m > n` (8:5) already imply it ``; three are listed as `` `a` (…), `b` (…) and `c` (…) ``. The inner list of `rows: list(list(int))` is called `rows[]`. A rule is shown by its name, or by its text if it has none. All warnings are printed in file order.
 
 **Which rules are named.**
-- **Conflicts:** add the rules in file order and point at the first one that makes the set impossible. Then drop every earlier rule that is not needed for the conflict, and name the rest.
+- **Conflicts:** add the rules in file order and point at the first one that makes the set impossible. Then drop every earlier rule that is not needed for the conflict, trying them in file order, and name the rest. If it cannot be decided, only the first undecided rule is reported, and the other two checks still run.
 - **Redundancy:** go from the last rule to the first, so that of two identical rules the later one is reported. A reported rule is ignored in the remaining redundancy checks.
 - **Empty lists:** add the rules in file order until the list cannot have an element, then drop the rules that are not needed. Point at the last remaining `FOR EACH` over this list and name the others.
 
@@ -626,7 +628,7 @@ An inner list such as `orders[].items` must be empty when no element of `orders`
 
 The value of a null or missing field is left free; the type checker allows its use only behind a guard. `closed` does not affect these checks.
 
-**What is proven.** Contracts without lists are always fully checked, unless Z3 gives up. A list may be longer than N; its elements after the Nth have unknown values.
+**What is proven.** Contracts without lists are always fully checked, unless Z3 gives up. A list may be longer than N; its elements after the Nth have unknown values. The same `SUM` or `FOR EACH` written twice has the same unknown part.
 
 | Result | Meaning | Output |
 |---|---|---|
@@ -634,20 +636,23 @@ The value of a null or missing field is left free; the type checker allows its u
 | a payload is found and the validator agrees | proven | nothing |
 | neither | only checked up to N | "could not decide" |
 
-- **Redundancy** is also proven for every length if no `SUM` or `COUNT` uses the lists involved and no `FOR EACH` is inside `OR`, `NOT` or an `IF` condition. The body of the `FOR EACH` may also use fields outside every list. A counterexample can then be cut down to one element per level.
-- **Longer payloads:** for rules such as `COUNT(items) <= 100`, try payloads of up to 1,000 elements, trusted only if the validator agrees. Drop this if one honest attempt does not work.
+- **Redundancy:** no rule can see the order of a list, so if some element breaks a `FOR EACH`, it can be assumed to be the first. With several loops over the same list, each further loop tries every position already used and one new one: in `FOR EACH a IN xs: FOR EACH b IN xs: a == b`, `b` is the first or the second element. If a rule has more loops over one list than N, this does not apply, and the result is usually "could not decide". (Decided 2026-12-30; explained in `encode.rhm`.)
+- **Longer payloads:** for rules such as `COUNT(items) == 100`, try payloads of up to 1,000 elements per list, where every element after the Nth is a copy of the Nth. Trusted only if the validator agrees.
 
-**Replay.** Every payload Z3 finds goes through the real JSON reader and validator. In the conflict and empty-list checks, the rules being tested must all pass; in the redundancy check, only the rule being tested may fail. Anything else is an internal error.
+**Replay.** Every payload Z3 finds goes through the real JSON reader and validator. In the conflict and empty-list checks, the rules being tested must all pass; in the redundancy check, only the rule being tested may fail, and rules already reported as redundant. Anything else is an internal error.
 
 **Where Z3 and the validator differ.**
 - A number JSON cannot write (`3 * d == 1`, `d * d == 2`): ask again with at most 6 digits after the point, else "could not decide".
 - Half of a surrogate pair in a string: excluded.
-- Z3's characters stop at U+2FFFF: "could not decide" for rules that use higher ones.
+- Z3's characters stop at U+2FFFF: "could not decide" for rules that use it or higher ones. U+2FFFF stands for all the higher ones in other rules.
 
 **Testing "impossible" answers,** which have no payload to replay: random contracts and payloads must not contradict a report; with every variable fixed to a payload's values, Z3 and the validator must agree on each rule; random patterns must agree with the matcher; planted bugs must be caught.
 
 **Details.**
-- Each question to Z3 has 10 seconds, including retries.
+- Each question to Z3 has 10 seconds, including retries. A contract that Z3 finds hard can therefore take minutes.
+- `COVENANT_LIST_BOUND` must be a whole number of at least 1; anything else is an error.
+- Several contracts are checked in file order. Warnings about earlier ones are printed before an error in a later one.
+- If Z3 is missing, compiling fails with the install instructions. Where Z3 may not run (DrRacket's background check), the checks are skipped silently.
 - The encoder is in Rhombus; `z3.rkt` stays in Racket.
 - Four of the agent's earlier contracts can never hold and are left unchanged, because their tests call the parser or validator directly: `numbers`, `literals` and `presence` in stage 1, `no-fields` in stage 2.
 

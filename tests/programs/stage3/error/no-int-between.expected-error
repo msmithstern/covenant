@@ -1,0 +1,1 @@
+no-int-between.rhm:8:5: rule `n < 3` can never hold together with `n > 2` (7:5)

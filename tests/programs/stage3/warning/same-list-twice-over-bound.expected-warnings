@@ -1,0 +1,1 @@
+warning: same-list-twice-over-bound.rhm:7:5: could not decide whether rule `FOR EACH a IN xs: FOR EACH b IN xs: a == b` is redundant (checked lists of up to 1 element)

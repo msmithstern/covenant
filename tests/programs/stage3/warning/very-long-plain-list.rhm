@@ -1,0 +1,6 @@
+#lang covenant
+contract T v1:
+  fields:
+    bare: list
+  rules:
+    COUNT(bare) == 5000

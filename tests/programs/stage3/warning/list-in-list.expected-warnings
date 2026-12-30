@@ -1,0 +1,1 @@
+warning: list-in-list.rhm:6:5: rule `FOR EACH r IN rows: FOR EACH x IN r: x > 0 AND x < 0` can never hold for any element, so `rows[]` must be empty

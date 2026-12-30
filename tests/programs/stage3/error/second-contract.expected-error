@@ -1,0 +1,2 @@
+warning: second-contract.rhm:6:5: rule `n > 0` is redundant: `n > 5` (7:5) already implies it
+second-contract.rhm:12:5: rule `n > 5 AND n < 3` can never hold

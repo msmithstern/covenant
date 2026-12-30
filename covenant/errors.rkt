@@ -35,9 +35,11 @@
 ;;   (data_error file line col message)
 ;;                                  an error at a place in a data file
 ;;   (warn where message)           prints "warning: where: message" to stderr
-;;
+;;   (warn_at source line col message)
+;;                                  the same for a line and a column counted
+;;                                  from 1, written as in static errors
 
-(provide static_error static_error_at location_of line_of run_error data_error warn)
+(provide static_error static_error_at location_of line_of run_error data_error warn warn_at)
 
 (define (location-string stx)
   (and (syntax? stx)
@@ -86,3 +88,5 @@
 (define (warn where message)
   (eprintf "warning: ~a: ~a\n" where message))
 
+(define (warn_at source line col message)
+  (warn (srcloc->string (srcloc source line col #f #f)) message))

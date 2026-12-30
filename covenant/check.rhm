@@ -1,0 +1,446 @@
+#lang rhombus
+
+// The static checks on a contract's rules (stage 3). They run when a
+// contract compiles, after the type checker.
+//
+//   check_rules(program)   prints the warnings; raises the first error
+//
+// For each contract, in the order of the file:
+//   1. Conflicts: can all the rules hold at once? If not, that is an error,
+//      and checking stops.
+//   2. Empty lists: do the FOR EACH rules force a list to be empty?
+//   3. Redundancy: is a rule already implied by the others?
+//
+// ---------------------------------------------------------------------
+// One question at a time
+//
+// Every check is made of questions of one form, asked with `ask`:
+//
+//   Is there a payload that satisfies all of these rules, and this goal?
+//
+//   conflicts     goal: none                    no payload = a conflict
+//   empty lists   goal: the list has an element no payload = must be empty
+//   redundancy    goal: this other rule fails   no payload = it is implied
+//
+// There are three answers:
+//
+//   Possible     there is one, and the validator has confirmed it
+//   Impossible   there is none, for lists of any length
+//   Undecided    neither could be shown
+//
+// Only `Impossible` leads to an error or a warning about the rules, so it is
+// the answer that must never be wrong. `Undecided` is always reported.
+//
+// ---------------------------------------------------------------------
+// How `ask` finds the answer
+//
+// encode.rhm explains the three ways to treat lists longer than the bound N.
+// `ask` tries them in this order, and stops at the first that settles it:
+//
+//   1. short: a payload whose lists have at most N elements.
+//        found       -> Possible
+//        impossible  -> only says that a payload would need a longer list. If
+//                       the contract has no lists, that settles it:
+//                       Impossible
+//   2. any: any length, where the elements after the Nth can have any effect
+//      at all, even one that no real elements could have.
+//        impossible  -> Impossible. Z3 had more freedom than real payloads
+//                       have, and still found nothing.
+//        possible    -> settles nothing: it may rest on an effect that no
+//                       real elements have
+//   3. copies: up to 1000 elements, all after the Nth equal to the Nth.
+//        found       -> Possible
+//        otherwise   -> Undecided
+//
+// Example, with N = 5. `COUNT(items) > 5` fails step 1, "succeeds" in step 2,
+// and step 3 finds a payload with 6 elements. `COUNT(items) > 5` together
+// with `COUNT(items) < 3` fails step 1 and is impossible in step 2, where the
+// length can be any number, so it is a conflict for lists of every length.
+//
+// ---------------------------------------------------------------------
+// Why every payload is replayed
+//
+// Z3 knows only the formulas from encode.rhm. If one of them did not say
+// what the rule says, Z3's payload could be wrong. So it is written out as
+// JSON, read by the real JSON reader and checked by the real validator. If
+// the validator disagrees, that is a bug in Covenant, and it is reported as
+// an internal error and never as a mistake in the contract.
+//
+// `Impossible` comes with no payload to replay. The random tests in
+// tests/unit/ check those answers instead.
+// ---------------------------------------------------------------------
+
+import:
+  "core.rhm" open
+  "encode.rhm" open
+  "validate.rhm" open
+  "errors.rkt" open
+  "z3.rkt" open
+  "json.rkt" as json
+  lib("racket/base.rkt") as base
+
+export:
+  check_rules
+  // for the tests
+  ask Possible Impossible Undecided looped_lists
+
+class Possible(payload)
+class Impossible()
+// by_bound: only longer lists than those checked are left open
+class Undecided(by_bound :: Boolean)
+
+// Seconds for one question, with everything `ask` tries for it.
+def seconds_per_question = 10
+// Whether Z3 gives up can depend on its random seed. A timeout is final.
+def other_seeds = [1, 2, 3]
+
+// Thrown (and caught in `check_rules`) when Z3 may not be run here: in
+// DrRacket's background check. The checks run again when compiling.
+class CannotRunZ3()
+
+fun check_rules(p :: Program):
+  let bound = list_bound()
+  try:
+    for (c: p.contracts):
+      check_contract(c, bound)
+    ~catch _ :: CannotRunZ3: #void
+
+// The bound N, from the environment variable or 5.
+fun list_bound() :: Int:
+  let setting = base.getenv("COVENANT_LIST_BOUND") || ""
+  let n = if setting == "" | 5 | base.#{string->number}(setting)
+  unless n is_a Int && n >= 1
+  | static_error("COVENANT_LIST_BOUND must be a whole number of at least 1, got `"
+                   +& setting +& "`", #false)
+  n
+
+// ------------------------------------------------------ asking a question
+
+// `check` names the check in the first line of the query (the tests use it).
+fun ask(check :: String, c :: Contract, assumed :: List, goal, bound :: Int):
+  // Rules with characters that Z3 does not have are left out. If it is
+  // impossible without them, it is impossible with them too. If a payload is
+  // found, the validator says whether it satisfies them.
+  fun is_high(r :: Rule): uses_high_characters(r.body)
+  let encodable = assumed.filter(~skip: is_high)
+  let left_out = assumed.length() != encodable.length()
+  let goal_is_high:
+    match goal
+    | RuleFails(r): is_high(r)
+    | ~else: #false
+  if goal_is_high || (for any (f :: Field: c.fields): enum_uses_high_characters(f.type))
+  | Undecided(#false)
+  | let q = encode(c.fields, encodable, goal, bound)
+    let deadline = now() + seconds_per_question
+    fun solve(extra :: String, vars :: List):
+      run_z3("; check: " +& check +& "\n" +& q.text +& extra, vars, deadline)
+
+    // A payload with these lengths, as `Possible`, or else Z3's answer:
+    // "impossible" or "unknown". Z3 may first choose a value that JSON
+    // cannot write, and is then asked for one that it can.
+    fun find(lengths :: String):
+      match solve(lengths, q.vars)
+      | model :: Map:
+          let first = payload_text(q, model)
+          let text:
+            first || (match solve(lengths +& q.writable, q.vars)
+                      | second :: Map: payload_text(q, second)
+                      | ~else: #false)
+          (text && replay(text, c, assumed, goal, left_out)) || "unknown"
+      | answer: answer
+
+    match find(q.short)
+    | found :: Possible: found
+    | short:
+        cond
+        | !q.has_lists: (if short == "impossible" | Impossible() | Undecided(#false))
+        | ~else:
+            match solve("", [])
+            | "impossible": Impossible()
+            | any:
+                match find(q.copies)
+                | found :: Possible: found
+                | ~else: Undecided(short == "impossible" && any != "unknown")
+
+fun now() :: Real:
+  base.#{current-inexact-milliseconds}() / 1000
+
+// Z3's answer: "impossible", "unknown", or a Map with the value of each of
+// `vars` (#void for a value that Racket cannot hold).
+fun run_z3(query :: String, vars :: List, deadline :: Real):
+  fun attempt(options :: String) :: String:
+    let left = math.exact(math.ceiling(deadline - now()))
+    if left < 1
+    | "timeout"
+    | try:
+        covenant_z3_run(options +& query, String.join(vars, " "), left)
+        // Z3 is not installed.
+        ~catch e :: Exn.Fail: static_error(e.message, #false)
+  let answer:
+    for values(answer = attempt("")) (seed: other_seeds):
+      break_when !answer.starts_with("unknown")
+      attempt("(set-option :smt.random_seed " +& seed +& ")\n")
+  cond
+  | answer == "unsat": "impossible"
+  | answer == "no-subprocess": throw CannotRunZ3()
+  | answer == "timeout" || answer.starts_with("unknown"): "unknown"
+  | answer == "sat": {}
+  | answer.starts_with("sat\n"):
+      for Map (line: answer.split("\n").drop(1)):
+        let space = line.find(" ")
+        let value = line.substring(space + 1, line.length())
+        values(line.substring(0, space).to_string(),
+               if value == "?" | #void | covenant_z3_value(value))
+  | ~else: internal_error("Z3 rejected a query: " +& answer)
+
+// Runs Z3's payload through the JSON reader and the validator. All of
+// `assumed` must hold, and if the goal is that a rule fails, it must fail.
+// `left_out`: some rules were not given to Z3, so then they may fail; the
+// answer is #false.
+fun replay(text :: String, c :: Contract, assumed :: List, goal, left_out :: Boolean):
+  let payload = json.json_read_string(text, "payload")
+  fun breaks(r :: Rule): rule_fails(r, c, payload)
+  fun disagree(what :: String):
+    internal_error("the validator disagrees with Z3: " +& what +& ", for the payload " +& text)
+  let wrong_fields = check_payload(c, payload)
+  unless wrong_fields == [] | disagree((wrong_fields[0] :: Problem).message)
+  match goal
+  | RuleFails(r) when !breaks(r): disagree("rule " +& name_of(r) +& " holds")
+  | ~else: #void
+  let broken = assumed.find(breaks)
+  cond
+  | !broken: Possible(payload)
+  | left_out: #false
+  | ~else: disagree("rule " +& name_of(broken) +& " fails")
+
+fun internal_error(message :: String):
+  error("covenant: internal error (a bug in Covenant, not in your contract): " +& message)
+
+// ------------------------------------------------------------ the checks
+
+class Warning(at :: Place, message :: String)
+
+fun check_contract(c :: Contract, bound :: Int):
+  fun asking(check :: String):
+    fun (assumed :: List, goal): ask(check, c, assumed, goal, bound)
+  let warnings:
+    if c.rules == []
+    | []
+    | (check_conflicts(c.rules, asking("conflict"), bound)
+         ++ check_empty_lists(c.rules, asking("empty list"), bound)
+         ++ check_redundancy(c.rules, asking("redundancy"), bound))
+  // Sorting keeps the order of warnings about the same rule.
+  let in_file_order:
+    warnings.sort(fun (a :: Warning, b :: Warning):
+                    a.at.line < b.at.line || (a.at.line == b.at.line && a.at.col < b.at.col))
+  for (w :: Warning: in_file_order):
+    warn_at(w.at.source, w.at.line, w.at.col, w.message)
+
+// In the checks below, `ask(assumed, goal)` asks about this contract.
+
+// The shortest start of `rules` for which the goal is Impossible, reduced to
+// the rules that are needed for that. The caller knows it is Impossible for
+// all of `rules`.
+fun reasons(rules :: List, goal, ask) :: List:
+  fun shortest(n :: Int) :: List:
+    let start = rules.take(n)
+    if n == rules.length() || ask(start, goal) is_a Impossible
+    | start
+    | shortest(n + 1)
+  needed(shortest(1), goal, ask)
+
+// Tries to do without each rule in turn, the first one first. A rule stays
+// if the goal is not known to be Impossible without it.
+fun needed(rules :: List, goal, ask) :: List:
+  for values(kept = rules) (r: rules):
+    let without = kept.remove(r)
+    if ask(without, goal) is_a Impossible | without | kept
+
+// 1. Can all the rules hold at once?
+fun check_conflicts(rules :: List, ask, bound :: Int) :: List:
+  // Usually this one question is enough: a payload that satisfies all the
+  // rules also satisfies the first n of them.
+  match ask(rules, #false)
+  | _ :: Possible: []
+  | all_together:
+      // Add the rules one by one, until they are impossible together. The
+      // first undecided one is remembered.
+      let (conflict, unclear):
+        for values(conflict = #false, unclear = #false) (n: 1..=rules.length()):
+          break_when conflict
+          let r = rules[n - 1]
+          let answer = if n == rules.length() | all_together | ask(rules.take(n), #false)
+          match answer
+          | _ :: Impossible: values(rules.take(n), unclear)
+          | u :: Undecided: values(#false, unclear || [r, u])
+          | ~else: values(#false, unclear)
+      if conflict
+      | report_conflict(conflict, ask)
+      | let [r, u] = unclear
+        [Warning(place_of(r), "could not decide whether rule " +& name_of(r)
+                                +& " can hold with the rules before it" +& checked(u, bound))]
+
+// `rules` cannot all hold, but they can without the last one.
+fun report_conflict(rules :: List, ask):
+  let last = rules[rules.length() - 1]
+  let others:
+    for values(kept = rules.drop_last(1)) (r: rules.drop_last(1)):
+      let without = kept.remove(r)
+      if ask(without.add(last), #false) is_a Impossible | without | kept
+  let at = place_of(last)
+  static_error_at(at.source, at.line, at.col,
+                  "rule " +& name_of(last) +& " can never hold" +& together_with(others))
+
+// 2. Do FOR EACH rules force a list to be empty?
+fun check_empty_lists(rules :: List, ask, bound :: Int) :: List:
+  let paths:
+    for values(paths = []) (r :: Rule: rules):
+      each path: looped_lists(r.body, {})
+      if paths.contains(path) | paths | paths.add(path)
+  // Outer lists first: an inner list has a longer path.
+  let outer_first = paths.sort(fun (a, b): a.length() < b.length())
+  let (warnings, _):
+    for values(warnings = [], empty = []) (path: outer_first):
+      // If `orders` must be empty, nothing is said about `orders[].items`.
+      skip_when (for any (outer: empty): path.take(math.min(outer.length(), path.length())) == outer)
+      match check_empty_list(path, rules, ask, bound)
+      | [#true, w]: values(warnings.add(w), empty.add(path))
+      | [#false, w]: values(warnings.add(w), empty)
+      | ~else: values(warnings, empty)
+  warnings
+
+// #false if nothing is wrong, or [whether the list must be empty, Warning].
+fun check_empty_list(path :: List, rules :: List, ask, bound :: Int):
+  let goal = HasElement(path)
+  let list = "`" +& list_name(path) +& "`"
+  fun loops(rules :: List) :: List:
+    rules.filter(~keep: fun (r :: Rule): looped_lists(r.body, {}).contains(path))
+  fun unclear(u :: Undecided):
+    [#false, Warning(place_of(loops(rules)[0]),
+                     "could not decide whether " +& list +& " must be empty" +& checked(u, bound))]
+  match ask(rules, goal)
+  | _ :: Possible: #false
+  | u :: Undecided: unclear(u)
+  | _ :: Impossible:
+      // Is a FOR EACH to blame? Ask again with every FOR EACH over this list
+      // replaced by `true`. If the list still cannot have an element, the
+      // contract says so in another way, such as `COUNT(items) == 0`.
+      let without_loops:
+        for List (r :: Rule: rules):
+          Rule(r.src, r.name, without_loops_over(path, r.body, {}))
+      match ask(without_loops, goal)
+      | _ :: Impossible: #false
+      | u :: Undecided: unclear(u)
+      | _ :: Possible:
+          let to_blame = reasons(rules, goal, ask)
+          let looping = loops(to_blame)
+          let last = looping[looping.length() - 1]
+          [#true, Warning(place_of(last),
+                          "rule " +& name_of(last) +& " can never hold for any element"
+                            +& together_with(to_blame.remove(last))
+                            +& ", so " +& list +& " must be empty")]
+
+// 3. Is a rule implied by the others? From the last rule to the first, so
+// that of two equal rules the later one is reported. A reported rule no
+// longer counts as one of the others; otherwise two equal rules would each
+// be redundant because of the other.
+fun check_redundancy(rules :: List, ask, bound :: Int) :: List:
+  let (warnings, _):
+    for values(warnings = [], left = rules) (r: rules.reverse()):
+      let others = left.remove(r)
+      match ask(others, RuleFails(r))
+      | _ :: Possible: values(warnings, left)
+      | _ :: Impossible:
+          values(warnings.add(Warning(place_of(r), "rule " +& name_of(r) +& " is redundant: "
+                                                     +& implied_by(needed(others, RuleFails(r), ask)))),
+                 others)
+      | u :: Undecided:
+          values(warnings.add(Warning(place_of(r), "could not decide whether rule " +& name_of(r)
+                                                     +& " is redundant" +& checked(u, bound))),
+                 left)
+  warnings
+
+// ------------------------------------------------- lists that rules go over
+
+// The path of a list in the contract, such as ["orders", "[]", "items"].
+// `bound` maps each bound name to the path of its list's elements.
+fun list_path(l :: Path, bound :: Map) :: List:
+  bound.get(l.names[0], [l.names[0]]) ++ l.names.drop(1)
+
+// "orders[].items"
+fun list_name(path :: List) :: String:
+  for values(text = path[0]) (name: path.drop(1)):
+    if name == "[]" | text +& "[]" | text +& "." +& name
+
+// The paths of the lists that a FOR EACH in `e` goes over.
+fun looped_lists(e :: Expr, bound :: Map) :: List:
+  fun both(a :: Expr, b :: Expr): looped_lists(a, bound) ++ looped_lists(b, bound)
+  match e
+  | And(_, l, r, _): both(l, r)
+  | Or(_, l, r): both(l, r)
+  | If(_, c, b): both(c, b)
+  | Not(_, a): looped_lists(a, bound)
+  | Compare(_, _, l, r): both(l, r)
+  | Arith(_, _, l, r): both(l, r)
+  | ForEach(_, name, _, l, body):
+      let path = list_path(l, bound)
+      [path, & looped_lists(body, bound ++ {name: path.add("[]")})]
+  | Sum(_, name, _, l, c, body):
+      let inside = bound ++ {name: list_path(l, bound).add("[]")}
+      looped_lists(c, inside) ++ looped_lists(body, inside)
+  | ~else: []
+
+// `e` with every FOR EACH over the list at `path` replaced by `true`.
+fun without_loops_over(path :: List, e :: Expr, bound :: Map) :: Expr:
+  fun again(e :: Expr) :: Expr: without_loops_over(path, e, bound)
+  match e
+  | And(src, l, r, from_lines): And(src, again(l), again(r), from_lines)
+  | Or(src, l, r): Or(src, again(l), again(r))
+  | If(src, c, b): If(src, again(c), again(b))
+  | Not(src, a): Not(src, again(a))
+  | Compare(src, op, l, r): Compare(src, op, again(l), again(r))
+  | Arith(src, op, l, r): Arith(src, op, again(l), again(r))
+  | ForEach(src, name, at, l, body):
+      let here = list_path(l, bound)
+      if here == path
+      | Bool(src, #true)
+      | ForEach(src, name, at, l,
+                without_loops_over(path, body, bound ++ {name: here.add("[]")}))
+  | Sum(src, name, at, l, c, body):
+      let inside = bound ++ {name: list_path(l, bound).add("[]")}
+      Sum(src, name, at, l, without_loops_over(path, c, inside),
+          without_loops_over(path, body, inside))
+  | ~else: e
+
+// -------------------------------------------------------------- messages
+
+fun place_of(r :: Rule) :: Place:
+  r.src.at
+
+// A rule's name, or its text if it has none.
+fun name_of(r :: Rule) :: String:
+  "`" +& (r.name || r.body.src.text) +& "`"
+
+// "`a` (7:5)", "`a` (7:5) and `b` (8:5)", "`a` (7:5), `b` (8:5) and `c` (9:5)"
+fun listed(rules :: List) :: String:
+  let names:
+    for List (r :: Rule: rules):
+      name_of(r) +& " (" +& place_of(r).line +& ":" +& place_of(r).col +& ")"
+  let last = names[names.length() - 1]
+  if names.length() == 1
+  | last
+  | String.join(names.drop_last(1), ", ") +& " and " +& last
+
+fun together_with(others :: List) :: String:
+  if others == [] | "" | " together with " +& listed(others)
+
+fun implied_by(others :: List) :: String:
+  match others.length()
+  | 0: "it always holds"
+  | 1: listed(others) +& " already implies it"
+  | ~else: listed(others) +& " already imply it"
+
+fun checked(u :: Undecided, bound :: Int) :: String:
+  if u.by_bound
+  | " (checked lists of up to " +& bound +& (if bound == 1 | " element)" | " elements)")
+  | ""

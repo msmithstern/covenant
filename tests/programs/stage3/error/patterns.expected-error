@@ -1,0 +1,1 @@
+patterns.rhm:7:5: rule `s MATCHES "b+"` can never hold together with `s MATCHES "a+"` (6:5)

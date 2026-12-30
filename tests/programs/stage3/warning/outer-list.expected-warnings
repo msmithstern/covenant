@@ -1,0 +1,1 @@
+warning: outer-list.rhm:11:5: rule `some` can never hold for any element together with `bad` (10:5), so `orders` must be empty

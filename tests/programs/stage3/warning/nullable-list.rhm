@@ -1,0 +1,6 @@
+#lang covenant
+contract T v1:
+  fields:
+    tags: list(string)?
+  rules:
+    IF tags IS NOT NULL THEN FOR EACH t IN tags: t == "a" AND t == "b"

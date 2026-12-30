@@ -1,0 +1,1 @@
+warning: implied-by-two.rhm:9:5: rule `m > 0` is redundant: `n > 5` (7:5) and `m > n` (8:5) already imply it

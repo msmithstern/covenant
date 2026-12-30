@@ -1,0 +1,1 @@
+warning: inner-list.rhm:10:5: rule `bad` can never hold for any element, so `orders[].items` must be empty

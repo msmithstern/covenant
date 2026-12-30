@@ -11,11 +11,17 @@
 // whatever zones they were written in. If the text is wrong it gives
 // "invalid", or "no zone" when only the zone is missing.
 //
+//   timestamp_text(instant)
+//
+// goes the other way, for the years 0000 to 9999: 0 is
+// "1970-01-01T00:00:00Z". The digits of the instant must end (no 1/3).
+//
 // `assumed` is the offset for values without a zone, such as "-05:00", from
 // `timestamp(assume "-05:00")`, or #false.
 
 export:
   read_timestamp
+  timestamp_text
 
 // The part every timestamp starts with; `0` stands for any digit.
 def date_and_time = "0000-00-00T00:00:00"
@@ -99,3 +105,34 @@ def day_1970 = day_number(1970, 1, 1)
 
 fun days_since_1970(year :: Int, month :: Int, day :: Int) :: Int:
   day_number(year, month, day) - day_1970
+
+// The last of `choices` for which `ok` holds; it holds up to there, and then
+// no longer.
+fun last_ok(choices, ok) :: Int:
+  for values(found = 0) (n: choices):
+    break_when !ok(n)
+    n
+
+fun timestamp_text(instant :: Real) :: String:
+  let whole = math.exact(math.floor(instant))
+  let seconds = whole mod 86400   // never negative, also before 1970
+  let days = (whole - seconds) div 86400
+  let year = last_ok(0..=9999, fun (y): days_since_1970(y, 1, 1) <= days)
+  let month = last_ok(1..=12, fun (m): days_since_1970(year, m, 1) <= days)
+  let day = days - days_since_1970(year, month, 1) + 1
+  (padded(year, 4) +& "-" +& padded(month, 2) +& "-" +& padded(day, 2) +& "T"
+     +& padded(seconds div 3600, 2) +& ":" +& padded(seconds div 60 mod 60, 2)
+     +& ":" +& padded(seconds mod 60, 2) +& fraction_text(instant - whole) +& "Z")
+
+fun padded(n :: Int, size :: Int) :: String:
+  let digits = to_string(n)
+  String.make(size - digits.length(), Char"0") +& digits
+
+// 1/4 -> ".25", 0 -> ""
+fun fraction_text(f :: Real) :: String:
+  fun digits(f):
+    if f == 0
+    | ""
+    | let next = math.exact(math.floor(f * 10))
+      next +& digits(f * 10 - next)
+  if f == 0 | "" | "." +& digits(f)

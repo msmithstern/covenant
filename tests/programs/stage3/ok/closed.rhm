@@ -1,0 +1,10 @@
+#lang covenant
+closed contract T v1:
+  fields:
+    n: int
+    card:
+      object?:
+        last4: string
+  rules:
+    IF card IS NOT NULL THEN card.last4 MATCHES "\\d{4}"
+    n > 0

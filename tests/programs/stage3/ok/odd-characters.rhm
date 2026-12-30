@@ -1,0 +1,10 @@
+#lang covenant
+contract T v1:
+  fields:
+    a: string
+    b: string
+    c: string
+  rules:
+    a == "say \"hi\" \\ 😀 é"
+    b MATCHES "\"\\\\.*\n"
+    c != "\t"

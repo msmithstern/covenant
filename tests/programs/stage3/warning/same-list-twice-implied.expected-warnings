@@ -1,0 +1,1 @@
+warning: same-list-twice-implied.rhm:8:5: rule `FOR EACH a IN xs: FOR EACH b IN xs: a == b` is redundant: `FOR EACH a IN xs: a == 1` (6:5) already implies it

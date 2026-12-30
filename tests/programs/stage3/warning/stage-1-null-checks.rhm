@@ -1,0 +1,7 @@
+#lang covenant
+contract T v1:
+  fields:
+    total: int?
+  rules:
+    total IS NOT NULL
+    NOT (total IS NULL)

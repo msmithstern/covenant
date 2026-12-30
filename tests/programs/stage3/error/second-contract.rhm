@@ -1,0 +1,12 @@
+#lang covenant
+contract T v1:
+  fields:
+    n: int
+  rules:
+    n > 0
+    n > 5
+contract U v1:
+  fields:
+    n: int
+  rules:
+    n > 5 AND n < 3

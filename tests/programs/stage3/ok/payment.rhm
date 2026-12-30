@@ -1,0 +1,20 @@
+#lang covenant
+
+closed contract Payment v1:
+  fields:
+    id: string
+    status: enum {"authorized", "captured", "refunded", "failed"}
+    amount_captured: int
+    fee: int
+    net: int
+    captured_at: timestamp?
+    refunded_at: timestamp?
+    optional note: string
+    card: object?
+    bank_account: object?
+  rules:
+    fee + net == amount_captured
+    refund_time: IF status == "refunded" THEN refunded_at IS NOT NULL AND captured_at IS NOT NULL \
+                 AND refunded_at >= captured_at
+    id MATCHES "pay_.*"
+    EXACTLY ONE OF {card, bank_account}

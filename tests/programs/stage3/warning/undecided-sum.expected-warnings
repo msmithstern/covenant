@@ -1,0 +1,2 @@
+warning: undecided-sum.rhm:9:5: rule `COUNT(items) > 0` is redundant: `SUM(i IN items: i.qty) > 0` (10:5) already implies it
+warning: undecided-sum.rhm:10:5: could not decide whether rule `SUM(i IN items: i.qty) > 0` is redundant (checked lists of up to 5 elements)

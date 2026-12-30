@@ -1,0 +1,1 @@
+warning: empty-list-three-rules.rhm:11:5: rule `small` can never hold for any element together with `big` (9:5) and `limit > 5` (10:5), so `items` must be empty

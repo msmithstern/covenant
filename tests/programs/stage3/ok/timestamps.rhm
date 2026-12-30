@@ -1,0 +1,9 @@
+#lang covenant
+contract T v1:
+  fields:
+    a: timestamp
+    b: timestamp(assume "-05:00")
+    c: timestamp?
+  rules:
+    a < b
+    IF c IS NOT NULL THEN c > b

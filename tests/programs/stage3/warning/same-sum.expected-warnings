@@ -1,0 +1,1 @@
+warning: same-sum.rhm:9:5: rule `SUM(i IN items: i.qty) > 0` is redundant: `SUM(i IN items: i.qty) > 5` (8:5) already implies it

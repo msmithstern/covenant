@@ -1,0 +1,2 @@
+warning: character-not-in-z3.rhm:6:5: could not decide whether rule `s == "𰀀"` can hold with the rules before it
+warning: character-not-in-z3.rhm:6:5: could not decide whether rule `s == "𰀀"` is redundant

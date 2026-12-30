@@ -12,6 +12,8 @@
 ;;     Strings), and an SMT-LIB reader that understands SMT-LIB string
 ;;     escapes ("" for a quote, \u{...}), which Racket's `read` does not;
 ;;   - `covenant_smt_string`, to write a Racket string as an SMT-LIB literal;
+;;   - (Covenant only) a string holding half of a surrogate pair, which Z3
+;;     allows and Racket does not, is "?" instead of a crash;
 ;;   - Z3 lookup falls back to fixed install paths, and a sandbox that
 ;;     forbids subprocesses gives "no-subprocess" (both as in Liquid
 ;;     Shplait's verifier).
@@ -27,7 +29,10 @@
 ;;   "sat\nNAME VALUE\nNAME VALUE..."   VALUE is an exact rational ("7",
 ;;                                      "-3", "599/100"), "true", "false",
 ;;                                      a string in Racket `write` form
-;;                                      ("\"TRADER JOE'S\""), or "?"
+;;                                      ("\"TRADER JOE'S\""), or "?" for one
+;;                                      that is none of these: an irrational
+;;                                      number, or a string holding half of
+;;                                      a surrogate pair
 ;;   "unknown REASON"                   Z3 gave up
 ;;   "timeout"                          Z3 ran out of time
 ;;   "error TEXT"                       Z3 rejected the input (a bug in
@@ -97,14 +102,15 @@
       [(and (>= n #x20) (<= n #x7e)) (write-char c out)]
       [else (write-string (format "\\u{~x}" n) out)]))
   (write-char #\" out)
-  (get-output-string out))
+  (string->immutable-string (get-output-string out)))
 
 ;; ----- Reading Z3's output -----
 
 ;; Z3's output is SMT-LIB s-expressions. Racket's `read` misreads
 ;; SMT-LIB strings ("A""B" is one string), so this reader handles them:
 ;;   ( ... )        -> list
-;;   "..."          -> Racket string, with "" and \u{...}/\uXXXX decoded
+;;   "..."          -> Racket string, with "" and \u{...}/\uXXXX decoded, or
+;;                     the symbol `surrogate` if it holds half of a pair
 ;;   |...|          -> symbol
 ;;   number         -> exact number (decimals read as exact)
 ;;   anything else  -> symbol
@@ -113,6 +119,12 @@
 (define (decode-smt-string s)
   ;; s is the text between the quotes, with "" already turned into ".
   (define out (open-output-string))
+  (define surrogate? #f)
+  (define (write-code hex)
+    (define n (string->number hex 16))
+    (if (<= #xD800 n #xDFFF)
+        (set! surrogate? #t)
+        (write-char (integer->char n) out)))
   (let loop ([i 0])
     (when (< i (string-length s))
       (define c (string-ref s i))
@@ -123,15 +135,15 @@
          (cond
            [(regexp-match #px"^\\\\u\\{([0-9a-fA-F]{1,5})\\}" s i)
             => (lambda (m)
-                 (write-char (integer->char (string->number (cadr m) 16)) out)
+                 (write-code (cadr m))
                  (loop (+ i (string-length (car m)))))]
            [(regexp-match #px"^\\\\u([0-9a-fA-F]{4})" s i)
             => (lambda (m)
-                 (write-char (integer->char (string->number (cadr m) 16)) out)
+                 (write-code (cadr m))
                  (loop (+ i (string-length (car m)))))]
            [else (write-char c out) (loop (+ i 1))])]
         [else (write-char c out) (loop (+ i 1))])))
-  (get-output-string out))
+  (if surrogate? 'surrogate (get-output-string out)))
 
 (define (read-smt-all text)
   (define in (open-input-string text))

@@ -1,0 +1,1 @@
+warning: emptied-by-count.rhm:9:5: rule `pos` is redundant: `COUNT(items) == 0` (8:5) already implies it

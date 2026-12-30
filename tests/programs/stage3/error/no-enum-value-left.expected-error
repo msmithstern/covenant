@@ -1,0 +1,1 @@
+no-enum-value-left.rhm:7:5: rule `e != "b"` can never hold together with `e != "a"` (6:5)

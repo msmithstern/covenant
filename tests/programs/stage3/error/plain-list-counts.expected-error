@@ -1,0 +1,1 @@
+plain-list-counts.rhm:7:5: rule `COUNT(bare) < 3` can never hold together with `COUNT(bare) > 5000` (6:5)

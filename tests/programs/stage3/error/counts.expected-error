@@ -1,0 +1,1 @@
+counts.rhm:9:5: rule `COUNT(items) < 2` can never hold together with `COUNT(items) > 3` (8:5)

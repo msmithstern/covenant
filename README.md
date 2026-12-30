@@ -2,7 +2,7 @@
 
 Covenant is a language for data contracts between services. A contract says what a payload must look like, including rules that relate fields to each other. Covenant will also cover how contracts change between versions and how old data migrates to new ones.
 
-It is under construction. So far, contracts are parsed and type-checked, and JSON payloads are validated against them. There is no command for validation yet, only a function that the tests call. The Z3 checks, versions and connections do not exist yet.
+It is under construction. So far, contracts are parsed and type-checked, their rules are checked with Z3 for conflicts and redundancy, and JSON payloads are validated against them. There is no command for validation yet, only a function that the tests call. Versions and connections do not exist yet.
 
 ```
 #lang covenant
@@ -55,16 +55,35 @@ no-date.json:4:18: rule `IF status == "refunded" THEN refunded_at IS NOT NULL` f
 
 Example contracts and payloads: `tests/spec/programs/stage2/` and `tests/programs/stage2/`.
 
+**Stage 3: checking the rules with Z3** (`covenant/encode.rhm`, `check.rhm`). When a contract compiles, Z3 looks for three mistakes. Rules that cannot all hold at once are an error. A list that `FOR EACH` rules force to be empty, and a rule that the others already imply, give a warning:
+
+```
+t.rhm:9:5: rule `n < 3` can never hold together with `big` (7:5)
+warning: t.rhm:9:5: rule `neg` can never hold for any element together with `pos` (8:5), so `items` must be empty
+warning: t.rhm:7:5: rule `n > 0` is redundant: `n > 5` (8:5) already implies it
+```
+
+An error or warning is printed only if it is proven for lists of every length. If Z3 cannot settle a question, the warning says "could not decide". Example programs: `tests/spec/programs/stage3/` and `tests/programs/stage3/`.
+
 ## Tests
 
 - `tests/spec/`: written by hand before each stage; see its README for the format.
 - `tests/json/`: further JSON tests in the same format.
 - `tests/programs/stage1/`: programs that must be accepted, with their core, and programs that must be rejected, with the exact message.
 - `tests/programs/stage2/`: contracts, each with payloads that must be accepted and payloads that must be rejected with the exact messages.
+- `tests/programs/stage3/`: contracts that must compile silently, with exact warnings, or with an exact error.
 - `tests/unit/`: unit tests, including 500 random JSON trees written out and read back, random patterns compared with Racket's regexps, and valid programs and payloads damaged at random, which must never crash the checker or the validator.
+
+How the Z3 checks are tested:
+
+- Every payload that Z3 finds is run through the JSON reader and the validator before it is believed. If they disagree, Covenant reports an internal error.
+- When Z3 says that no payload exists, there is nothing to run. So random rules are compared on random payloads: Z3 and the validator must give the same result, and no payload may contradict what was proven about a random contract. Random patterns are compared as well.
 
 ## Known limitations
 
+- Z3 looks at the first 5 elements of a list one by one (`COVENANT_LIST_BOUND` changes the number). Some questions about longer lists end in "could not decide", for example whether a `SUM` over more than 5 positive numbers is positive.
+- Each question to Z3 may take 10 seconds. Most contracts take well under a second, but many rules with hard arithmetic, such as products of fields, can take minutes.
+- The translation of rules to Z3 is tested, not proven correct.
 - Validation messages contain values from the payload. Those values may be private, so treat the messages like the payloads themselves.
 
 ## More

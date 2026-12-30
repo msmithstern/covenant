@@ -1,0 +1,6 @@
+#lang covenant
+contract T v1:
+  fields:
+    d: decimal
+  rules:
+    3 * d == 1

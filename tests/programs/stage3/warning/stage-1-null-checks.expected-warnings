@@ -1,0 +1,1 @@
+warning: stage-1-null-checks.rhm:7:5: rule `NOT (total IS NULL)` is redundant: `total IS NOT NULL` (6:5) already implies it

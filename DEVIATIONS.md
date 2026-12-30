@@ -59,7 +59,10 @@ An open producer may send fields its contract doesn't list, so a closed consumer
 If the `FOR EACH` rules contradict each other for every element, the rules can still all hold when the list is empty. The proposal has no error or warning for this, and it is almost certainly a mistake in the contract.
 
 **Z3 `unknown` and timeouts are reported as "could not be decided".**
-The proposal doesn't cover them. They are never reported as passing.
+The proposal doesn't cover them. They are never reported as passing. The same goes for rules about lists that could only be checked up to a certain length, and for rules with characters or numbers that Z3 or JSON cannot represent.
+
+**Conflicts, empty lists and redundancy are proven for lists of every length.**
+The proposal doesn't say how lists are handled. Z3 sees only the first few elements of a list one by one, and the rest as unknown. A result is reported only if it holds whatever the rest is.
 
 ### Structure
 

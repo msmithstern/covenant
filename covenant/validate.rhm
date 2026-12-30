@@ -7,6 +7,11 @@
 //   problem_lines(contract, payload, source)
 //                                 the same as "source:line:col: message"
 //                                 strings, in a Racket list
+//   check_payload(contract, payload)
+//                                 step 1 below on its own
+//   rule_fails(rule, contract, payload)
+//                                 step 2 for one rule, for the static checks;
+//                                 only if step 1 found nothing
 //
 // The contract must have passed the type checker. The payload is a tree
 // from the JSON reader (json.rkt).
@@ -55,6 +60,9 @@ export:
   Problem
   validate
   problem_lines
+  check_payload
+  rule_fails
+  decimal_text
 
 // Something wrong with the payload, at a line and column of it.
 class Problem(line :: Int, col :: Int, message :: String)
@@ -390,8 +398,10 @@ fun value_of(e :: Expr, scope :: Scope):
       scope.note(e.src.text, cut(decimal_text(total)), find(l, scope).at)
       total
   | Count(_, l):
-      let count = list_elements(l, scope).length()
-      scope.note(e.src.text, to_string(count), find(l, scope).at)
+      // Not `list_elements`: a plain `list` has no type for its elements.
+      let list = find(l, scope)
+      let count = elements(list.node).length()
+      scope.note(e.src.text, to_string(count), list.at)
       count
   // Reached only inside an OR, a NOT or the condition of an IF; `failures`
   // handles the others.
@@ -430,9 +440,15 @@ fun failures(e :: Expr, scope :: Scope) :: List:
   | ~else:
       (if holds(e, scope) | [] | [Failure(e, scope)])
 
+fun rule_failures(r :: Rule, c :: Contract, payload) :: List:
+  failures(r.body, Scope(c, payload, [], []))
+
+fun rule_fails(r :: Rule, c :: Contract, payload) :: Boolean:
+  rule_failures(r, c, payload) != []
+
 fun check_rules(c :: Contract, payload) :: List:
   for List (r :: Rule: c.rules):
-    each f in failures(r.body, Scope(c, payload, [], []))
+    each f in rule_failures(r, c, payload)
     problem_at(where(f), rule_message(r, f))
 
 // Where the error points: the first field in the part that failed, but

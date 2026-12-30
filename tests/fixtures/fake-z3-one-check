@@ -1,0 +1,14 @@
+#!/bin/sh
+# A stand-in for z3 that gives up on every query of one check, and passes the
+# others to the real z3 (on PATH). FAKE_Z3_GIVES_UP names the check:
+# "conflict", "empty list" or "redundancy". Every query names its check in a
+# comment (see `ask` in covenant/check.rhm).
+
+q=$(cat)
+case "$q" in
+  *"; check: $FAKE_Z3_GIVES_UP"*)
+    echo unknown
+    echo '(:reason-unknown "fake z3 for tests")' ;;
+  *)
+    printf '%s\n' "$q" | exec z3 "$@" ;;
+esac

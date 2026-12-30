@@ -3,7 +3,7 @@
 ;; Tests for covenant/timestamp.rhm: which instant a timestamp stands for.
 ;; Racket's own calendar (`find-seconds`) is the check for the days.
 
-(require rackunit racket/date (only-in (lib "covenant/timestamp.rhm") read_timestamp))
+(require rackunit racket/date (only-in (lib "covenant/timestamp.rhm") read_timestamp timestamp_text))
 
 (define (read text [assumed #f]) (read_timestamp (string->immutable-string text) assumed))
 
@@ -38,3 +38,10 @@
   (define day (add1 (modulo (* year month) 28)))
   (check-equal? (read (format "~a-~a-~aT13:07:09Z" year (two month) (two day)))
                 (find-seconds 9 7 13 day month year #f)))
+
+;; Writing an instant and reading it back.
+(for ([text '("1970-01-01T00:00:00Z" "1969-12-31T23:59:59.5Z" "0000-01-01T00:00:00Z"
+              "9999-12-31T23:59:59.125Z" "2024-02-29T12:03:04Z" "2023-12-31T00:00:00Z")])
+  (check-equal? (timestamp_text (read text)) text))
+(for ([instant (in-range -62167219200 253402300800 1234567890)])
+  (check-equal? (read (timestamp_text instant)) instant))

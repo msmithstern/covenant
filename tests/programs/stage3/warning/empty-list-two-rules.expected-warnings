@@ -1,0 +1,1 @@
+warning: empty-list-two-rules.rhm:9:5: rule `neg` can never hold for any element together with `pos` (8:5), so `items` must be empty

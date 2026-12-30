@@ -9,4 +9,4 @@ contract Exams v2:
     score: int
   rules:
     score > 0
-migrate NAME v1 -> v2
+migrate Exams v1 -> v2

@@ -1,10 +1,11 @@
+#lang covenant
 contract Exams v1:
   fields:
     score: int
   rules:
-    score > 0 AND score < 100
+    score > 0
 contract Exams v2:
   fields:
     score: int
   rules:
-    score > 0 AND score < 100 AND score / 10 = 0 
+    score > 0 AND score < 100

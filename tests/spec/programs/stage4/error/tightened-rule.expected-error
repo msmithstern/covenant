@@ -1,0 +1,1 @@
+tightened-rule.rhm:7:1: `Exams` v2 rejects some valid v1 payloads, so a migration is required: rule `score > 0 AND score < 100` (11:5) can fail

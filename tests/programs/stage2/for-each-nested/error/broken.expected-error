@@ -1,0 +1,1 @@
+broken.json:1:32: rule `positive` failed at `orders[0]`, `orders[0].items[0]`: `i.qty > 0` is false (i.qty = 0)

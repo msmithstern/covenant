@@ -1,0 +1,2 @@
+both.json:1:7: rule `n > 0` failed (n = 0)
+both.json:2:8: rule `m > 0` failed (m = 0)

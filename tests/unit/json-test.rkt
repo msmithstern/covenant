@@ -25,6 +25,13 @@
                   (list (json-member-key m) (json-member-line m) (json-member-col m)))
                 '(("a" 1 2) ("b" 2 3))))
 
+;; ----- strings and keys as written -----
+
+(let* ([m (car (json-object-members (read-text "{\"\\u0061\": \"b\\n\\u0063\"}")))]
+       [v (json-member-value m)])
+  (check-equal? (list (json-member-key m) (json-member-text m)) '("a" "\"\\u0061\""))
+  (check-equal? (list (json-string-value v) (json-string-text v)) '("b\nc" "\"b\\n\\u0063\"")))
+
 ;; ----- encoding -----
 
 (check-exn #rx"^t[.]json:1:3: invalid UTF-8$"

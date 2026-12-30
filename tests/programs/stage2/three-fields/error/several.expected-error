@@ -1,0 +1,3 @@
+several.json:1:1: `b` is missing
+several.json:1:7: `s` must be string, got `1`
+several.json:1:15: `n` must be int, got `"x"`

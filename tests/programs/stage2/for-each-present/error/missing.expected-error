@@ -1,0 +1,1 @@
+missing.json:1:12: rule `FOR EACH i IN items: i.note IS PRESENT` failed at `items[0]`: `i.note IS PRESENT` is false (i.note = missing)

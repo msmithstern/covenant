@@ -12,12 +12,19 @@
 //
 //   parse_regex(text)  ->  a Regex, or a String saying what is wrong
 //
-// The Regex is a tree so that later stages can translate it to a Racket
-// regexp (stage 2) and a Z3 term (stage 3) from the same source.
+// The Regex is a tree. `matches_whole` matches a string against it, and
+// stage 3 will translate the same tree to a Z3 term.
+//
+//   matches_whole(regex, text)  ->  whether the pattern matches all of text
+//
+// Racket's own regexps are used only in the tests, to check the matcher.
+// They reject some patterns allowed here, such as `(a*)*`, and need
+// exponential time for others, such as `(a|aa)*b`.
 
 export:
   Regex RxEmpty RxAny RxClass RxSeq RxAlt RxRepeat
   parse_regex
+  matches_whole
 
 class Regex(): nonfinal
 class RxEmpty(): extends Regex
@@ -229,3 +236,84 @@ fun class_char(r :: Reader) :: List:
   | ~else:
       check_not_backspace(c)
       [[c, c]]
+
+// ---------------------------------------------------------------------
+// Matching
+//
+// A position is a number of characters already matched: 0 is the start of
+// the text, and its length is the end.
+//
+// `ends(r, text, starts)` answers one question: if `r` starts matching at
+// any of the positions `starts`, at which positions can it stop? A pattern
+// can often stop at several places, so the answer is a set. `a|aa`, started
+// at 0 in "aab", can stop at 1 or at 2: the answer is {1, 2}.
+//
+// The pattern matches the whole text if, started at 0, it can stop at the
+// end.
+//
+//   one character   each start moves forward by one, if the character
+//                   there is allowed; otherwise it is dropped
+//   left right      the places where `left` can stop are where `right`
+//                   starts
+//   left | right    the places where either can stop
+//   repetition      see `repeat_ends`
+//
+// Every possibility is followed at the same time, so nothing is ever tried
+// twice from the same position. A backtracking matcher tries one way, then
+// goes back for the next, which can take exponential time.
+// ---------------------------------------------------------------------
+
+fun matches_whole(r :: Regex, text :: String) :: Boolean:
+  ends(r, text, Set(0)).contains(text.length())
+
+fun ends(r :: Regex, text :: String, starts :: Set) :: Set:
+  match r
+  | RxEmpty(): starts
+  | RxAny(): after_one(text, starts, fun (c): #true)
+  | RxClass(negated, ranges):
+      after_one(text, starts, fun (c): in_ranges(c, ranges) != negated)
+  | RxSeq(left, right): ends(right, text, ends(left, text, starts))
+  | RxAlt(left, right): ends(left, text, starts) ++ ends(right, text, starts)
+  | RxRepeat(arg, least, most): repeat_ends(arg, least, most, text, starts)
+
+// Where one character that is `allowed` can stop.
+fun after_one(text :: String, starts :: Set, allowed) :: Set:
+  for Set (i: starts):
+    keep_when i < text.length() && allowed(text[i])
+    i + 1
+
+fun in_ranges(c :: Char, ranges :: List) :: Boolean:
+  for any ([first, last]: ranges):
+    first <= c && c <= last
+
+// `arg` repeated at least `least` and at most `most` times (#false: no
+// limit), in two steps.
+//
+// 1. The required repetitions: match `arg` `least` times in a row.
+// 2. The optional ones. `found` holds every position reached so far, and
+//    `newest` those reached for the first time in the last round. Each
+//    round repeats `arg` once more, only from `newest`: starting again from
+//    an older position would only find places already in `found`.
+//
+// The second step ends when a round finds nothing new. That must happen,
+// since the text has only so many positions, even when `arg` can match
+// nothing at all, as in `(a*)*`.
+fun repeat_ends(arg :: Regex, least :: Int, most :: maybe(Int),
+                text :: String, starts :: Set) :: Set:
+  fun required(at :: Set, left :: Int) :: Set:
+    if left == 0
+    | at
+    | let next = ends(arg, text, at)
+      // If a repetition changes nothing, the others would not either.
+      if next == at | at | required(next, left - 1)
+  fun optional(found :: Set, newest :: Set, left :: maybe(Int)) :: Set:
+    if newest.length() == 0 || left == 0
+    | found
+    | let reached = ends(arg, text, newest)
+      let new:
+        for Set (i: reached):
+          skip_when found.contains(i)
+          i
+      optional(found ++ new, new, left && left - 1)
+  let first = required(starts, least)
+  optional(first, first, most && most - least)

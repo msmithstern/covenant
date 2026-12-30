@@ -1,0 +1,6 @@
+#lang covenant
+contract T v1:
+  fields:
+    n: int
+    s: string
+    b: bool

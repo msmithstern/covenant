@@ -1,0 +1,1 @@
+empty.json:1:39: rule `FOR EACH o IN orders: COUNT(o.tags) > 0` failed at `orders[1]`: `COUNT(o.tags) > 0` is false (COUNT(o.tags) = 0)

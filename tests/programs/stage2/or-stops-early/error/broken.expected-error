@@ -1,0 +1,1 @@
+broken.json:1:23: rule `(n > 0 OR m > 0) AND k > 0` failed: `k > 0` is false (n = 1, k = 0)

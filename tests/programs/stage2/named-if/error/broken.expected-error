@@ -1,0 +1,1 @@
+broken.json:1:39: rule `refund_time` failed: `refunded_at IS NOT NULL` is false (status = "refunded", refunded_at = null)

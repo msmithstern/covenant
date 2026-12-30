@@ -1,0 +1,2 @@
+two-elements.json:1:20: rule `FOR EACH i IN items: i.qty > 0` failed at `items[0]`: `i.qty > 0` is false (i.qty = 0)
+two-elements.json:1:44: rule `FOR EACH i IN items: i.qty > 0` failed at `items[2]`: `i.qty > 0` is false (i.qty = -2)

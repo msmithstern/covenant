@@ -3,7 +3,7 @@ contract T v1:
   fields:
     a: int
     b: decimal
-    c: decimal(2)
+    c: decimal
     d: string
     e: bool
     f: timestamp

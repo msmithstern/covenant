@@ -1,0 +1,8 @@
+#lang covenant
+contract T v1:
+  fields:
+    card:
+      object?:
+        last4: string
+  rules:
+    card IS NOT NULL AND card.last4 == "1"

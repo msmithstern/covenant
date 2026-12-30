@@ -2,7 +2,7 @@
 
 Covenant is a language for data contracts between services. A contract says what a payload must look like, including rules that relate fields to each other. Covenant will also cover how contracts change between versions and how old data migrates to new ones.
 
-It is under construction. So far, contracts are parsed and type-checked, and JSON payloads can be read. Validating payloads against a contract, the Z3 checks, versions and connections do not exist yet.
+It is under construction. So far, contracts are parsed and type-checked, and JSON payloads are validated against them. There is no command for validation yet, only a function that the tests call. The Z3 checks, versions and connections do not exist yet.
 
 ```
 #lang covenant
@@ -10,7 +10,7 @@ It is under construction. So far, contracts are parsed and type-checked, and JSO
 contract Refund v1:
   fields:
     status: enum {"pending", "refunded"}
-    amount: decimal(2)
+    amount: decimal
     refunded_at: timestamp?
   rules:
     amount > 0
@@ -46,16 +46,26 @@ refund.rhm:10:5: `refunded_at` may be null; check `refunded_at IS NOT NULL` firs
 
 The type checker makes sure that fields that may be null or missing are checked before they are used. The parser turns the shorthand forms into a small core language, which is all that the later stages will see. `migrate` and `connect` are not supported yet. Example programs: `tests/programs/stage1/ok/payment.rhm`, and one program for each error in `tests/programs/stage1/error/`.
 
+**Stage 2: validating payloads** (`covenant/validate.rhm`, `timestamp.rhm`, and the matcher in `regex.rhm`). First the fields are checked, and every one that is missing, null, of the wrong type or not allowed is reported. If they are all fine, the rules run, and every rule that fails is reported with the values it read. A payload for the contract above with `"amount": "12.34"` and one with `"refunded_at": null` give:
+
+```
+bad-amount.json:3:13: `amount` must be decimal, got `"12.34"`
+no-date.json:4:18: rule `IF status == "refunded" THEN refunded_at IS NOT NULL` failed: `refunded_at IS NOT NULL` is false (status = "refunded", refunded_at = null)
+```
+
+Example contracts and payloads: `tests/spec/programs/stage2/` and `tests/programs/stage2/`.
+
 ## Tests
 
 - `tests/spec/`: written by hand before each stage; see its README for the format.
 - `tests/json/`: further JSON tests in the same format.
 - `tests/programs/stage1/`: programs that must be accepted, with their core, and programs that must be rejected, with the exact message.
-- `tests/unit/`: unit tests, including 500 random JSON trees written out and read back, and valid programs damaged at random, which must never crash the checker.
+- `tests/programs/stage2/`: contracts, each with payloads that must be accepted and payloads that must be rejected with the exact messages.
+- `tests/unit/`: unit tests, including 500 random JSON trees written out and read back, random patterns compared with Racket's regexps, and valid programs and payloads damaged at random, which must never crash the checker or the validator.
 
 ## Known limitations
 
-- Validation, which is not built yet, will show payload values in its error messages. Those values may be private, so treat the messages like the payloads themselves.
+- Validation messages contain values from the payload. Those values may be private, so treat the messages like the payloads themselves.
 
 ## More
 

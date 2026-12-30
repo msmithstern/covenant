@@ -1,0 +1,9 @@
+#lang covenant
+contract T v1:
+  fields:
+    limit: int
+    items:
+      list:
+        qty: int
+  rules:
+    FOR EACH i IN items: limit >= i.qty

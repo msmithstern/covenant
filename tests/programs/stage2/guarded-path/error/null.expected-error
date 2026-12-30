@@ -1,0 +1,1 @@
+null.json:1:10: rule `card IS NOT NULL AND card.last4 == "1"` failed: `card IS NOT NULL` is false (card = null)

@@ -15,6 +15,7 @@ export:
   IsNull IsMissing In Matches ExactlyOne ForEach Sum Count
   type_name
   core_datum
+  program_contracts
 
 // A position in a file; lines and columns count from 1.
 class Place(source, line :: Int, col :: Int)
@@ -32,8 +33,7 @@ class Rule(src :: Src, name :: maybe(String), body)
 
 class Type(): nonfinal
 class TInt(): extends Type
-// digits: the most digits allowed after the point, or #false
-class TDecimal(digits :: maybe(Int)): extends Type
+class TDecimal(): extends Type
 class TString(): extends Type
 class TBool(): extends Type
 // offset: the zone assumed for values without one, or #false
@@ -49,8 +49,7 @@ class TNullable(type :: Type): extends Type
 fun type_name(t :: Type) :: String:
   match t
   | TInt(): "int"
-  | TDecimal(#false): "decimal"
-  | TDecimal(n): "decimal(" +& n +& ")"
+  | TDecimal(): "decimal"
   | TString(): "string"
   | TBool(): "bool"
   | TTimestamp(_): "timestamp"
@@ -96,9 +95,13 @@ class Count(list :: Path): extends Expr
 // ---------------------------------------------------- core notation
 
 // The program as Racket data. Rhombus lists are not Racket lists, so this
-// is the one place that converts them (to `PairList`s).
+// and the function after it are where they are converted (to `PairList`s).
 fun core_datum(p :: Program) :: PairList:
   form("program", p.contracts.map(contract_datum))
+
+// The contracts, for Racket code (the test runner).
+fun program_contracts(p :: Program) :: PairList:
+  PairList[& p.contracts]
 
 fun form(name :: String, parts :: List) :: PairList:
   PairList.cons(Symbol.from_string(name), PairList[& parts])
@@ -119,7 +122,6 @@ fun rule_datum(r :: Rule):
 
 fun type_datum(t :: Type):
   match t
-  | TDecimal(n) when n: form("decimal", [n])
   | TTimestamp(offset) when offset: form("timestamp", [offset])
   | TEnum(choices): form("enum", choices)
   | TObject(fields) when fields: form("object", fields.map(field_datum))

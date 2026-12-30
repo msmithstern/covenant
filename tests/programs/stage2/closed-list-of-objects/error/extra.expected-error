@@ -1,0 +1,1 @@
+extra.json:1:25: `items[0].x` is not allowed: contract `T` v1 is closed

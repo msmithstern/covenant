@@ -1,0 +1,1 @@
+broken.json:1:11: rule `COUNT(items) > 0` failed (COUNT(items) = 0)

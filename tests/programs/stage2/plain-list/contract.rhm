@@ -1,4 +1,4 @@
 #lang covenant
 contract T v1:
   fields:
-    n: decimal(1.5)
+    l: list

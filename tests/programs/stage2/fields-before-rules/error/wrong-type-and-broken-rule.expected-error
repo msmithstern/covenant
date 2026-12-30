@@ -1,0 +1,1 @@
+wrong-type-and-broken-rule.json:1:15: `m` must be int, got `"x"`

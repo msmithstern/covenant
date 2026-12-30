@@ -1,0 +1,9 @@
+#lang covenant
+contract T v1:
+  fields:
+    total: int
+    items:
+      list:
+        qty: int
+  rules:
+    total == SUM(i IN items: i.qty)

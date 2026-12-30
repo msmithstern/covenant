@@ -1,0 +1,6 @@
+#lang covenant
+closed contract T v1:
+  fields:
+    card:
+      object:
+        last4: string

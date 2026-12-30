@@ -1,0 +1,1 @@
+wrong-value.json:1:20: rule `card IS NOT NULL AND card.last4 == "1"` failed: `card.last4 == "1"` is false (card = {…}, card.last4 = "2")

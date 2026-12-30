@@ -1,0 +1,1 @@
+broken.json:1:28: rule `IF n > 0 THEN FOR EACH i IN items: i.qty > n` failed at `items[0]`: `i.qty > n` is false (n = 2, i.qty = 1)

@@ -1,0 +1,9 @@
+#lang covenant
+contract T v1:
+  fields:
+    total: int
+    items:
+      list:
+        price: int?
+  rules:
+    total == SUM(i IN items WHERE i.price IS NOT NULL: i.price)

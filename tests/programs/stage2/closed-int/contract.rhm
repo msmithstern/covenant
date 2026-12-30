@@ -1,0 +1,4 @@
+#lang covenant
+closed contract T v1:
+  fields:
+    n: int

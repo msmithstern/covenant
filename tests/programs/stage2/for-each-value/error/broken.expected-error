@@ -1,0 +1,1 @@
+broken.json:1:16: rule `FOR EACH t IN tags: t MATCHES "[a-z]+"` failed at `tags[1]`: `t MATCHES "[a-z]+"` is false (t = "B")

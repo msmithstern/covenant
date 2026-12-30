@@ -7,8 +7,8 @@
 ;; `(multi (group ...) ...)` syntax object.
 ;;
 ;; The program is parsed and checked here, at compile time, so a failed check
-;; makes `raco make` fail. Running a file does nothing yet: validating
-;; payloads is stage 2.
+;; makes `raco make` fail. Running a file does nothing yet: payloads are
+;; validated by validate.rhm, and the command for it is stage 6.
 
 (require (for-syntax racket/base
                      (only-in (lib "covenant/parse.rhm") parse_program)

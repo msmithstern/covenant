@@ -42,12 +42,14 @@ covenant/        the language, installed as package "covenant" (--link)
   info.rkt main.rkt (reader + #%module-begin; checks run at compile time)
   z3.rkt         Z3 subprocess, SMT-LIB strings, exact model values (from Tally)
   errors.rkt     static_error / run_error / data_error / warn (from Tally)
-  json.rkt       JSON reader: exact numbers, line:col for every value (stage 0)
+  json.rkt       JSON reader: exact numbers, line:col and original text for every value (stage 0)
   read.rkt       Shrubbery reader; turns its errors into Covenant errors (stage 1)
   core.rhm       the core language, and printing it in core notation (stage 1)
   parse.rhm      Shrubbery -> core, including desugaring (stage 1)
-  regex.rhm      MATCHES patterns -> a tree (stage 1)
+  regex.rhm      MATCHES patterns -> a tree (stage 1), and matching it (stage 2)
   types.rhm      names, types and narrowing (stage 1)
+  timestamp.rhm  timestamp text -> an exact instant (stage 2)
+  validate.rhm   checks a payload: fields, then rules (stage 2)
 tests/
   spec/          tests written by the user (the agent never edits these)
     json/ok/ json/error/ positions.txt   stage 0 (see tests/spec/README.md)
@@ -57,7 +59,7 @@ tests/
     programs/stage2/CONTRACT/  contract.rhm, ok/ and error/ payloads (see Stage 2 validation)
   json/          the agent's JSON tests, same layout as spec/json/
   unit/          unit tests (raco test)
-  programs/stage1/  the agent's programs, same layout as spec/programs/stage1/
+  programs/stage1/ stage2/  the agent's tests, same layout as in spec/programs/
   programs/pass/ fail/ runfail/   with .expected / .expected-error / .expected-warnings
   fixtures/      payloads, fake z3 scripts
   run-tests.rkt  test runner (from Tally)
@@ -134,7 +136,7 @@ connect Vendor.Order v3 -> Billing.Order v1
 - Shrubbery and Racket count columns from 0; Covenant reports them from 1.
 
 ## Types
-`int`, `decimal`, `decimal(n)` (at most n digits after the point), `string`, `bool`, `timestamp`, `timestamp(assume "-05:00")`, `enum {…}`, `object`, `list`, `list(T)`, and `T?`.
+`int`, `decimal`, `string`, `bool`, `timestamp`, `timestamp(assume "-05:00")`, `enum {…}`, `object`, `list`, `list(T)`, and `T?`.
 - `int` may be used where `decimal` is expected, not the reverse. In rules, a literal such as `5.0` is an int, as in payloads, and ints and decimals can be compared (also in `IN`).
 - An enum can be used wherever a string can. A literal compared with an enum must be one of its values.
 - Decimals are **exact** at runtime (never floats) and map to Z3 `Real`. Decimal literals in rules are read from their original text, never from the float.
@@ -142,7 +144,8 @@ connect Vendor.Order v3 -> Billing.Order v1
 
 ## JSON payloads
 Decided 2026-12-22 (stage 0).
-- **Numbers** keep their exact value and their original text. All semantics use the value only: `12.340` satisfies `decimal(2)` and `5.0` is an `int`. The text is for error messages.
+- **Numbers** keep their exact value and their original text. All semantics use the value only: `12.340` equals `12.34` and `5.0` is an `int`. The text is for error messages.
+- **Strings and keys** also keep their original text, for error messages.
 - **Exponents** beyond ±1000 are an error (`1e1000000000` would need a billion digits). Digits written out are not limited.
 - **Duplicate keys** in one object are an error, reported at the second occurrence, naming the first. Keys are compared after decoding escapes.
 - **Positions** count lines and columns from 1. A column is one character (a tab is one column); LF, CRLF and a lone CR end a line.
@@ -178,7 +181,7 @@ Notation: `p` field path, `x` bound name, `l` list, `e` expression, `c` constrai
   These are the only narrowing positions. A condition with several guards joined by `AND` narrows all of them; `OR` narrows nothing.
 - **Pointless checks are errors.** `IS NULL` on a field that can never be null, and `IS MISSING` on one that can never be missing, are type errors. This goes by the declared type, so repeating a guard is not an error.
 - **`optional x: T?`** needs `x IS PRESENT` before even `x IS NULL`.
-- **Regex:** a documented subset (literals, `.`, character classes, `* + ?`, `{m,n}`, `|`, groups), matched against the whole string, so `^` and `$` are not needed and not allowed. No backreferences, lookaround or word boundaries. Each regex is translated to both a Racket regexp and a Z3 regex term; the two must agree (test this).
+- **Regex:** a documented subset (literals, `.`, character classes, `* + ?`, `{m,n}`, `|`, groups), matched against the whole string, so `^` and `$` are not needed and not allowed. No backreferences, lookaround or word boundaries. The validator matches the parsed pattern directly, following every possible match at once (decided 2026-12-27): Racket's regexps reject patterns such as `(a*)*` and can take exponential time. Stage 3 translates the same tree to a Z3 regex term. The matcher is tested against Racket's regexps, and must agree with Z3 (test this).
 - **Lists:** `FOR EACH` whose body mentions only its own element is verified for lists of any length. Aggregates, nested quantifiers that relate elements, and anything else relating list elements are verified only up to a bound N (default 5, configurable). Every report states the bound it used.
 
 ## Checks by notion of time
@@ -245,7 +248,7 @@ Approved 2026-12-23. What the parser produces, printed as Racket data. The `.exp
 | Covenant | Core |
 |---|---|
 | `box.w` | `(path box w)` |
-| `decimal(2)`, `timestamp(assume "-05:00")` | `(decimal 2)`, `(timestamp "-05:00")` |
+| `timestamp(assume "-05:00")` | `(timestamp "-05:00")` |
 | `object:` / `list:` with fields | `(object (field …) …)` / `(list (object (field …) …))` |
 | `list(string)`, plain `list`, plain `object` | `(list string)`, `list`, `object` |
 | `12.340`, `true`, `false` | `617/50`, `#t`, `#f` |
@@ -286,7 +289,7 @@ Approved 2026-12-23. Every message follows `FILE:LINE:COL: `. In the tables `⏎
 | `n: int⏎n: string` | 5:5 | `` duplicate field `n` (first at 4:5) `` |
 | `IN: int` | 4:5 | `` `IN` is a keyword and cannot be a name `` |
 | `n: str` | 4:8 | `` unknown type `str` `` |
-| `n: decimal(1.5)` | 4:16 | `` `decimal` needs a whole number of digits `` |
+| `d: decimal(2)` | 4:15 | `` unexpected `(2)`; `decimal` is always exact and takes no digits `` |
 | `t: timestamp(assume "EST")` | 4:25 | `` `"EST"` is not an offset such as `"-05:00"` `` |
 | `e: enum("a", "b")` | 4:8 | `` enum values go in braces: `enum {…}` `` |
 | `e: enum {}` | 4:8 | `` enum has no values `` |
@@ -482,7 +485,6 @@ programs/stage2/
 | `n: int` | `{"n": "5"}` | 1:7 | `` `n` must be int, got `"5"` `` |
 | `n: int` | `{"n": 12.5}` | 1:7 | `` `n` must be int, got `12.5` `` |
 | `d: decimal` | `{"d": "1.5"}` | 1:7 | `` `d` must be decimal, got `"1.5"` `` |
-| `d: decimal(2)` | `{"d": 12.345}` | 1:7 | `` `d` must have at most 2 digits after the point, got `12.345` `` |
 | `s: string` | `{"s": 5}` | 1:7 | `` `s` must be string, got `5` `` |
 | `b: bool` | `{"b": "true"}` | 1:7 | `` `b` must be bool, got `"true"` `` |
 | `e: enum {"a", "b"}` | `{"e": "c"}` | 1:7 | `` `e` must be one of `"a"`, `"b"`, got `"c"` `` |
@@ -538,12 +540,16 @@ With `n: int`, `s: string` and `b: bool`, the payload `{"s": 1, "n": "x"}` gives
 - Timestamps are `YYYY-MM-DDThh:mm:ss`, an optional fraction of any length, then `Z` or `±hh:mm`. Seconds and a capital `T` and `Z` are required. Date-only values, `24:00`, second `60` and offsets beyond `±23:59` are invalid.
 - Timestamps are compared by instant: `12:00:00Z` equals `07:00:00-05:00`. With `assume`, a value that has its own zone keeps it.
 - A value of the wrong type gives one error; nothing inside it is checked.
-- Extra fields are reported at the key, without checking their contents.
+- Extra fields are reported at the key, without checking their contents. A key is shown plainly if it has only letters, digits and `_` and does not start with a digit, otherwise as written: `["content-type"]`. Keys are never cut.
+- In nested `FOR EACH`, an error points at the innermost element's field, or else at one of the next element out.
+- For a `FOR EACH` inside an `OR`, a `NOT` or an `IF` condition, the message shows only its list, since one field could have many values.
+- `SUM` results are written as exact decimals and cut at 100 characters, like payload values.
+- A timestamp that is both invalid and without a zone is reported as invalid.
 - Errors at the same position follow the contract's order.
 - On an empty list `FOR EACH` holds, and `SUM` and `COUNT` are 0.
 - Strings are compared character by character, with no Unicode normalization.
 - In patterns, `.` matches any character, including a line break; `\d` and `\w` are ASCII only.
-- Stage 2 provides a function that the tests call. The `covenant validate` command is stage 6.
+- Stage 2 provides a function that the tests call (`problem_lines` in `validate.rhm`). The `covenant validate` command is stage 6.
 
 ## Build order
 Each stage: plan → user approval → implement with tests → **user verifies** → commit.
@@ -605,6 +611,7 @@ The README is user-facing prose, and the professor is allergic to AI-written pro
 ## Open questions (decide with the user before the stage that needs them)
 - **Migrations:** are fields a migration does not mention copied unchanged? (Stage 4.) Exact syntax for building objects and lists, `MAP(x IN l: e)` and `IF c THEN e ELSE e`.
 - **Durations:** a `duration` type, literals like `7 days` and `timestamp ± duration` were left out; add them if the collected constraints need them.
+- **Decimal precision:** `decimal(n)` (at most n digits after the point) was removed 2026-12-29; add it if the collected constraints need it.
 - **JSON keys that aren't identifiers**, like `"content-type"`: how are they named? (Before the user collects real API constraints.)
 - **Imports:** syntax for referring to contracts in other files. (Stage 5.)
 
@@ -613,7 +620,7 @@ The README is user-facing prose, and the professor is allergic to AI-written pro
 - Versions written `v1` (the proposal uses `VERSION 1`); contract bodies are `fields:` / `rules:` blocks rather than `MUST CONTAIN {…}`.
 - `p IS NOT NULL` replaces `MUST NOT NULL p`; added `IS MISSING` / `IS PRESENT`, `optional`, `closed`.
 - Nested fields are an indented block under `list:` / `object:` (the proposal uses `list { … }`); a rule split over lines needs `\`.
-- Added `decimal(n)`, `list(T)`, `timestamp(assume …)`, `SUM … WHERE`, `COUNT`.
+- Added `list(T)`, `timestamp(assume …)`, `SUM … WHERE`, `COUNT`.
 - Patterns use full-string regex via `MATCHES "…"` (the proposal's examples used `LIKE`).
 - Added a static error for a closed consumer connected to an open producer.
 - Z3 `unknown` and timeouts are reported as "could not be decided" (the proposal doesn't cover them).

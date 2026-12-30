@@ -1,0 +1,7 @@
+#lang covenant
+contract T v1:
+  fields:
+    status: string
+    refunded_at: timestamp?
+  rules:
+    refund_time: IF status == "refunded" THEN refunded_at IS NOT NULL

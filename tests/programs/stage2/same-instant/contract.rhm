@@ -1,0 +1,7 @@
+#lang covenant
+contract T v1:
+  fields:
+    t: timestamp
+    u: timestamp
+  rules:
+    t == u

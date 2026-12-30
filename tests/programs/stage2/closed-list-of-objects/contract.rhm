@@ -1,0 +1,6 @@
+#lang covenant
+closed contract T v1:
+  fields:
+    items:
+      list:
+        sku: string

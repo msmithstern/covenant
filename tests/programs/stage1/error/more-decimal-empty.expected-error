@@ -1,0 +1,1 @@
+more-decimal-empty.rhm:4:15: unexpected `()`; `decimal` is always exact and takes no digits

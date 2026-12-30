@@ -1,0 +1,7 @@
+#lang covenant
+contract T v1:
+  fields:
+    total: decimal
+    ds: list(decimal)
+  rules:
+    total == SUM(d IN ds: d)

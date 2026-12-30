@@ -1,0 +1,6 @@
+#lang covenant
+contract T v1:
+  fields:
+    id: string
+  rules:
+    id MATCHES "pay_.*"

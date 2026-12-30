@@ -324,18 +324,13 @@ fun parse_nested(c :: Cursor, t :: Syntax, field :: Src, is_optional :: Boolean,
   | fail(place(t), layout_message(field.text, is_optional, word(t), is_nullable))
   parse_fields(expect_groups(c, #'block, ":"))
 
-// After `decimal`: nothing, or `(n)`.
+// After `decimal`: nothing. `decimal(2)` gets its own message, because other
+// languages write a number of digits there.
 fun parse_decimal(c :: Cursor) :: Type:
-  let groups = groups_in(c.peek(), #'parens)
-  if !groups
-  | TDecimal(#false)
-  | let inner = inner_cursor(c.next(), groups)
-    let n = inner.peek()
-    unless n && only_digits(text(n))
-    | fail(if n | place(n) | inner.start, "`decimal` needs a whole number of digits")
-    inner.next()
-    check_end(inner)
-    TDecimal(text(n).to_int())
+  let t = c.peek()
+  when groups_in(t, #'parens)
+  | fail(place(t), "unexpected `" +& shown(t) +& "`; `decimal` is always exact and takes no digits")
+  TDecimal()
 
 // After `timestamp`: nothing, or `(assume "-05:00")`.
 fun parse_timestamp(c :: Cursor) :: Type:

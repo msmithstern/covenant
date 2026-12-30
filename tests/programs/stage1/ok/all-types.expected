@@ -3,7 +3,7 @@
   (fields
    (field a required int)
    (field b required decimal)
-   (field c required (decimal 2))
+   (field c required decimal)
    (field d required string)
    (field e required bool)
    (field f required timestamp)

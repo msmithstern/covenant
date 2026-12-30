@@ -38,6 +38,14 @@
 ;;   `raco make`, in a temporary folder. A stage folder this runner does not
 ;;   know fails, so no test is skipped silently.
 ;;
+;;   tests/spec/programs/stage2/ (the user's) and tests/programs/stage2/
+;;   (the agent's), alike. One folder per contract:
+;;     contract.rhm   must pass the type checker and hold one contract
+;;     ok/X.json      must be accepted
+;;     error/X.json   must be rejected with exactly the lines in
+;;                    X.expected-error (one newline at its end is ignored)
+;;   An unexpected file or folder, or a contract without payloads, fails.
+;;
 ;; A program X.rhm may have an X.env file of NAME=VALUE lines, set while
 ;; compiling and running it; `$TESTS` in a value is this directory (used
 ;; to point COVENANT_Z3 at a fake z3 in tests/fixtures).
@@ -56,7 +64,8 @@
          covenant/json covenant/read
          (only-in (lib "covenant/parse.rhm") parse_program)
          (only-in (lib "covenant/types.rhm") check_program)
-         (only-in (lib "covenant/core.rhm") core_datum))
+         (only-in (lib "covenant/validate.rhm") problem_lines)
+         (only-in (lib "covenant/core.rhm") core_datum program_contracts))
 
 (define-runtime-path here ".")
 
@@ -396,7 +405,7 @@
       [compile-too? (in-list '(#t #f))])
   (for ([d (in-list (directory-list (build-path here dir)))]
         #:when (directory-exists? (build-path here dir d))
-        #:unless (member (path->string d) '("stage1" "pass" "fail" "runfail")))
+        #:unless (member (path->string d) '("stage1" "stage2" "pass" "fail" "runfail")))
     (fail! (format "tests/~a/~a" dir d) "the runner does not know how to check this folder"))
   (for ([sub (in-list '("ok" "error"))]
         [check (in-list (list check-core check-rejected))]
@@ -410,6 +419,79 @@
     (for ([e (in-list (files-in where ext))]
           #:unless (file-exists? (with-ext e #".rhm")))
       (fail! (short e) "has no program next to it"))))
+
+;; ----- stage 2: validating payloads -----
+
+;; The contract in f, or #f after reporting why there is none.
+(define (one-contract f)
+  (define name (short f))
+  (define (no why) (fail! name why) #f)
+  (if (not (file-exists? f))
+      (no "missing")
+      (with-handlers ([exn:fail? (lambda (e) (no (exn-message e)))])
+        (define program (parse_program (read_file f "contract.rhm")))
+        (check_program program)
+        (define contracts (program_contracts program))
+        (if (= (length contracts) 1)
+            (car contracts)
+            (no (format "must hold one contract, but has ~a" (length contracts)))))))
+
+;; What is wrong with payload f, as lines of text; "" if it is accepted. An
+;; error from the JSON reader counts. Any other exception is a bug.
+(define (payload-errors contract f)
+  (define-values (_dir base _d?) (split-path f))
+  (define source (path->string base))
+  (with-handlers ([exn:fail:user? exn-message]
+                  [exn:fail? (lambda (e) (string-append "crashed: " (exn-message e)))])
+    (string-join (problem_lines contract (json_read_file f source) source) "\n")))
+
+(define (check-payload contract f expected)
+  (define got (payload-errors contract f))
+  (if (string=? got expected)
+      (pass! (short f))
+      (fail! (short f) (format "expected:\n~a\ngot:\n~a"
+                               (if (string=? expected "") "(accepted)" expected)
+                               (if (string=? got "") "(accepted)" got)))))
+
+;; What is in a folder, without what editors and compiling leave there.
+(define (contents dir)
+  (for/list ([p (in-list (directory-list dir))]
+             #:unless (regexp-match? #rx"^[.]|~$|^compiled$" (path->string p)))
+    (path->string p)))
+
+(define (check-contract-folder dir)
+  (for ([name (in-list (contents dir))]
+        #:unless (member name '("contract.rhm" "ok" "error")))
+    (fail! (short (build-path dir name)) "does not belong in a contract's folder"))
+  (define contract (one-contract (build-path dir "contract.rhm")))
+  (define payloads
+    (for*/list ([sub (in-list '("ok" "error"))]
+                #:when (directory-exists? (build-path dir sub))
+                [name (in-list (contents (build-path dir sub)))])
+      (define f (build-path dir sub name))
+      (cond
+        [(regexp-match? #rx"[.]json$" name)
+         (define expected (if (string=? sub "ok") "" (expected-error f)))
+         (cond
+           [(and (string=? sub "error") (equal? expected ""))
+            (fail! (short f) "its .expected-error is empty")]
+           [(and contract expected) (check-payload contract f expected)])
+         f]
+        [(and (string=? sub "error") (regexp-match? #rx"[.]expected-error$" name))
+         (unless (file-exists? (with-ext f #".json")) (fail! (short f) "has no payload next to it"))
+         #f]
+        [else (fail! (short f) "is not a payload") #f])))
+  (unless (ormap values payloads) (fail! (short dir) "has no payloads")))
+
+(for ([dir (in-list '("spec/programs/stage2" "programs/stage2"))])
+  (define full (build-path here dir))
+  (define names (if (directory-exists? full) (contents full) '()))
+  (when (null? names) (fail! (string-append "tests/" dir) "no contracts here"))
+  (for ([name (in-list names)])
+    (define d (build-path full name))
+    (if (directory-exists? d)
+        (check-contract-folder d)
+        (fail! (short d) "is not a contract's folder"))))
 
 ;; ----- programs that must work -----
 (for ([f (in-list (files-in "programs/pass" #".rhm"))])

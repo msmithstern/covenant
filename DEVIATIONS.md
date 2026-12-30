@@ -41,9 +41,8 @@ The proposal didn't say. Real consumers usually ignore extra fields, so open is 
 **Strict typing of null/missing fields.**
 Using a field that may be null or missing is a type error unless a guard (`IS NOT NULL`, `IS PRESENT`) narrows it: inside `IF … THEN`, to the right of `AND`, in a `FOR EACH` body, or in a `SUM` whose `WHERE` has the guard. This is flow-sensitive (occurrence) typing.
 
-**Added types: `decimal(n)`, `timestamp(assume "<offset>")`.**
-- `decimal(n)` expresses currency precision.
-- `assume` handles timestamps that arrive without a zone, using a fixed offset only.
+**Added type: `timestamp(assume "<offset>")`.**
+It handles timestamps that arrive without a zone, using a fixed offset only.
 
 **Decimals are exact; the proposal's "floats" are dropped.**
 Racket's JSON reader returns floats for numbers like `12.34` (checked), so Covenant reads payloads with its own JSON reader that keeps numbers exact.

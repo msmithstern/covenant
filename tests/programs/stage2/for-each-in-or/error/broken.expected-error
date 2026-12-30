@@ -1,0 +1,1 @@
+broken.json:1:7: rule `b OR (FOR EACH i IN items: i.qty > 0)` failed (b = false, items = […])

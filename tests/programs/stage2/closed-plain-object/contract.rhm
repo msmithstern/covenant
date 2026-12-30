@@ -1,0 +1,5 @@
+#lang covenant
+closed contract T v1:
+  fields:
+    o: object
+    l: list

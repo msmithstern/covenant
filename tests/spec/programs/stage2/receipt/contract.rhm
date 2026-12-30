@@ -2,8 +2,8 @@
 
 contract Receipt v1:
   fields:
-    subtotal: decimal(2)
-    tax: decimal(2)
-    total: decimal(2)
+    subtotal: decimal
+    tax: decimal
+    total: decimal
   rules:
     subtotal + tax == total

@@ -1,0 +1,1 @@
+broken.json:1:23: rule `FOR EACH a IN as: FOR EACH b IN bs: a != b` failed at `as[1]`, `bs[0]`: `a != b` is false (a = 2, b = 2)

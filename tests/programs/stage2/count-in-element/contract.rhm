@@ -1,0 +1,8 @@
+#lang covenant
+contract T v1:
+  fields:
+    orders:
+      list:
+        tags: list(string)
+  rules:
+    FOR EACH o IN orders: COUNT(o.tags) > 0

@@ -4,8 +4,8 @@
 ;;
 ;; Copied from Tally (tally/errors.rkt) with names changed; Tally's
 ;; warning-export functions (warn_record, recorded_warnings) removed.
-;; `data_error` gained a column. TODO (stage 2): rule violations should
-;; also name a path in the payload (items[1].price).
+;; `data_error` gained a column. Payloads that break a contract are not
+;; raised here: validate.rhm returns the list of everything wrong.
 ;;
 ;;   (static_error message stx)
 ;;

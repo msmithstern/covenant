@@ -247,7 +247,7 @@ fun or_checks_in(e :: Expr) :: Map:
 // passes the facts of a guard to the part it protects, and to nothing else.
 fun type_of(e :: Expr, env :: Env) :: Type:
   match e
-  | Num(_, v): (if v is_a Int | TInt() | TDecimal(#false))
+  | Num(_, v): (if v is_a Int | TInt() | TDecimal())
   | Str(_, _): TString()
   | Bool(_, _): TBool()
   | p :: Path: check_usable(p, env)
@@ -342,7 +342,7 @@ fun arith_type(e :: Expr, op :: String, l :: Expr, r :: Expr, env :: Env) :: Typ
   unless is_number(lt) && is_number(rt)
   | fail(e.src.at, quoted(e) +& ": cannot apply `" +& op +& "` to "
                      +& type_name(lt) +& " and " +& type_name(rt))
-  if lt is_a TInt && rt is_a TInt | TInt() | TDecimal(#false)
+  if lt is_a TInt && rt is_a TInt | TInt() | TDecimal()
 
 fun comparable(a :: Type, b :: Type) :: Boolean:
   (is_number(a) && is_number(b))

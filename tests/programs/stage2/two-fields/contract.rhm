@@ -1,0 +1,8 @@
+#lang covenant
+contract T v1:
+  fields:
+    fee: int
+    net: int
+    total: int
+  rules:
+    fee + net == total

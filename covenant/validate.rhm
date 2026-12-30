@@ -1,0 +1,493 @@
+#lang rhombus
+
+// Validates a payload against a contract.
+//
+//   validate(contract, payload)   the list of `Problem`s, in payload order;
+//                                 empty if the payload is accepted
+//   problem_lines(contract, payload, source)
+//                                 the same as "source:line:col: message"
+//                                 strings, in a Racket list
+//
+// The contract must have passed the type checker. The payload is a tree
+// from the JSON reader (json.rkt).
+//
+// ---------------------------------------------------------------------
+// How validation works
+//
+// Step 1, the fields: `check_object` walks the contract's fields and the
+// payload together and reports every field that is missing, null, of the
+// wrong type, or not allowed. If it finds anything, validation stops there.
+//
+// Step 2, the rules: every rule is run, and every one that fails is
+// reported. The rules can rely on step 1 (a field declared `int` really
+// holds an int) and on the type checker (a field that may be null or
+// missing is used only behind a guard).
+//
+// Two functions evaluate a rule:
+//
+//   - `holds(e, scope)` says whether a condition is true, and
+//     `value_of(e, scope)` gives the value of any expression.
+//
+//   - `failures(e, scope)` says which parts of a rule failed. It follows the
+//     rule from the outside in:
+//       a AND b            the failures of a, or if there are none, of b
+//       IF c THEN b        the failures of b, if c is true
+//       FOR EACH x IN l: b the failures of b for every element
+//       anything else      the whole of it, if it does not hold
+//     So a rule holds exactly when it has no failures.
+//
+// Both evaluate `AND`, `OR` and `IF` from the left and stop as soon as the
+// result is known. This is what makes guards work: in
+// `m IS NOT NULL AND m > 3`, the right side is not evaluated if m is null.
+//
+// While a rule runs, its `Scope` writes down every field that is read. Those
+// are the values shown in the message, so it shows what the result was
+// based on and leaves out fields that made no difference.
+// ---------------------------------------------------------------------
+
+import:
+  "core.rhm" open
+  "regex.rhm" open
+  "timestamp.rhm" open
+  "json.rkt" as json
+
+export:
+  Problem
+  validate
+  problem_lines
+
+// Something wrong with the payload, at a line and column of it.
+class Problem(line :: Int, col :: Int, message :: String)
+
+fun validate(c :: Contract, payload) :: List:
+  let wrong_fields = check_payload(c, payload)
+  in_payload_order(if wrong_fields == [] | check_rules(c, payload) | wrong_fields)
+
+fun problem_lines(c :: Contract, payload, source :: ReadableString) :: PairList:
+  let lines:
+    for List (p :: Problem: validate(c, payload)):
+      source +& ":" +& p.line +& ":" +& p.col +& ": " +& p.message
+  PairList[& lines]
+
+// Sorting keeps the order of problems at the same position, which is the
+// contract's order.
+fun in_payload_order(problems :: List) :: List:
+  problems.sort(fun (a :: Problem, b :: Problem):
+                  a.line < b.line || (a.line == b.line && a.col < b.col))
+
+// ------------------------------------------------------ the payload tree
+
+// json.rkt is written in Racket. These are the only uses of its structs;
+// its lists are turned into Rhombus lists here.
+
+fun is_object(node): json.#{json-object?}(node)
+fun is_list(node): json.#{json-list?}(node)
+fun is_string(node): json.#{json-string?}(node)
+fun is_number(node): json.#{json-number?}(node)
+fun is_bool(node): json.#{json-bool?}(node)
+fun is_null(node): json.#{json-null?}(node)
+
+fun members(object) :: List: PairList.to_list(json.#{json-object-members}(object))
+fun elements(list) :: List: PairList.to_list(json.#{json-list-items}(list))
+fun text_of(string) :: String: json.#{json-string-value}(string)
+fun number_of(number): json.#{json-number-value}(number)
+fun bool_of(bool) :: Boolean: json.#{json-bool-value}(bool)
+
+fun key_of(member) :: String: json.#{json-member-key}(member)
+fun member_value(member): json.#{json-member-value}(member)
+
+// The member of `object` called `name`, or #false.
+fun find_member(object, name :: String):
+  members(object).find(fun (m): key_of(m) == name)
+
+fun problem_at(node, message :: String) :: Problem:
+  Problem(json.#{json-node-line}(node), json.#{json-node-col}(node), message)
+
+fun problem_at_key(member, message :: String) :: Problem:
+  Problem(json.#{json-member-line}(member), json.#{json-member-col}(member), message)
+
+// ---------------------------------------------------- values in messages
+
+// Longer values are cut. This is for display only.
+def longest_shown = 100
+
+fun cut(text :: String) :: String:
+  if text.length() > longest_shown
+  | text.substring(0, longest_shown) +& "…"
+  | text
+
+// A value as written in the payload.
+fun shown(node) :: String:
+  cond
+  | is_object(node): "{…}"
+  | is_list(node): "[…]"
+  | is_string(node): cut(json.#{json-string-text}(node))
+  | is_number(node): cut(json.#{json-number-text}(node))
+  | is_bool(node): (if bool_of(node) | "true" | "false")
+  | ~else: "null"
+
+// A value in "got ...".
+fun got(node) :: String:
+  cond
+  | is_object(node): "an object"
+  | is_list(node): "a list"
+  | ~else: "`" +& shown(node) +& "`"
+
+// An exact number in decimal notation: 617/50 is "12.34". The numbers here
+// come from decimals by adding, subtracting and multiplying, so their digits
+// always end.
+fun decimal_text(n) :: String:
+  fun digits_needed(scaled, count :: Int) :: Int:
+    if scaled is_a Int | count | digits_needed(scaled * 10, count + 1)
+  let count = digits_needed(n, 0)
+  let digits = to_string(math.abs(n) * 10 ** count)
+  let sign = if n < 0 | "-" | ""
+  if count == 0
+  | sign +& digits
+  | // At least one digit must stand before the point.
+    let padded = String.make(math.max(0, count + 1 - digits.length()), Char"0") +& digits
+    let point = padded.length() - count
+    sign +& padded.substring(0, point) +& "." +& padded.substring(point, padded.length())
+
+// `path` extended by a key: "card" and "last4" give "card.last4". A key that
+// is not a plain name is shown as written: card["content-type"].
+fun with_key(path :: String, member) :: String:
+  let key = key_of(member)
+  if is_plain_name(key)
+  | with_name(path, key)
+  | path +& "[" +& json.#{json-member-text}(member) +& "]"
+
+fun with_name(path :: String, name :: String) :: String:
+  if path == "" | name | path +& "." +& name
+
+fun with_index(path :: String, i :: Int) :: String:
+  path +& "[" +& i +& "]"
+
+// Letters, digits and `_`, not starting with a digit.
+fun is_plain_name(key :: String) :: Boolean:
+  (key != "" && !key[0].is_numeric()
+     && (for all (c: key):
+           c.is_alphabetic() || c.is_numeric() || c == Char"_"))
+
+// ------------------------------------------------------ step 1: the fields
+
+// Every function here returns a list of `Problem`s. `path` says where in
+// the payload it is, such as "items[1].sku".
+
+fun check_payload(c :: Contract, payload) :: List:
+  if is_object(payload)
+  | check_object(c.fields, payload, "", c)
+  | [problem_at(payload, "the payload must be an object, got " +& got(payload))]
+
+// An object whose fields the contract lists. `closed` applies here, and so
+// to every nested object that lists its fields.
+fun check_object(fields :: List, object, path :: String, c :: Contract) :: List:
+  let declared:
+    for List (f :: Field: fields):
+      each p in check_field(f, object, with_name(path, f.name), c)
+      p
+  let extra:
+    for List (m: members(object)):
+      keep_when c.is_closed && !is_declared(key_of(m), fields)
+      problem_at_key(m, "`" +& with_key(path, m) +& "` is not allowed: contract `"
+                          +& c.name +& "` v" +& c.version +& " is closed")
+  declared ++ extra
+
+fun is_declared(name :: String, fields :: List) :: Boolean:
+  for any (f :: Field: fields):
+    f.name == name
+
+fun check_field(f :: Field, object, path :: String, c :: Contract) :: List:
+  let member = find_member(object, f.name)
+  cond
+  | member: check_value(f.type, member_value(member), path, c)
+  | f.is_optional: []
+  | ~else: [problem_at(object, "`" +& path +& "` is missing")]
+
+// A value of the wrong type is one problem; nothing inside it is checked.
+fun check_value(type :: Type, node, path :: String, c :: Contract) :: List:
+  let name = "`" +& path +& "`"
+  fun wrong(message :: String): [problem_at(node, name +& message)]
+  fun must_be(what :: String): wrong(" must be " +& what +& ", got " +& got(node))
+  fun check(ok, what :: String): if ok | [] | must_be(what)
+  match type
+  | TNullable(inner):
+      (if is_null(node) | [] | check_value(inner, node, path, c))
+  | ~else:
+      if is_null(node)
+      | wrong(" must not be null")
+      | match type
+        | TInt(): check(is_number(node) && number_of(node) is_a Int, "int")
+        | TString(): check(is_string(node), "string")
+        | TBool(): check(is_bool(node), "bool")
+        | TEnum(choices):
+            check(is_string(node) && choices.contains(text_of(node)),
+                  "one of " +& String.join(choices.map(quoted_choice), ", "))
+        | TDecimal(): check(is_number(node), "decimal")
+        | TTimestamp(assumed):
+            if !is_string(node)
+            | must_be("timestamp")
+            | match read_timestamp(text_of(node), assumed)
+              | "invalid": wrong(" is not a valid timestamp: " +& got(node))
+              | "no zone": wrong(" has no time zone: " +& got(node))
+              | ~else: []
+        | TObject(fields):
+            cond
+            | !is_object(node): must_be("object")
+            | fields: check_object(fields, node, path, c)
+            | ~else: []
+        | TList(element):
+            cond
+            | !is_list(node): must_be("list")
+            | element:
+                for List (e: elements(node), i: 0..):
+                  each p in check_value(element, e, with_index(path, i), c)
+                  p
+            | ~else: []
+
+fun quoted_choice(choice :: String) :: String:
+  "`\"" +& choice +& "\"`"
+
+// ------------------------------------------------ step 2: finding fields
+
+// Where a path leads. `node` is the value there, or #false if the field is
+// missing. `at` is where errors about it point: the value, or the object it
+// is missing from. `path` is its place in the payload.
+class Found(node, at, type :: Type, path :: String)
+
+// A name bound by FOR EACH or SUM, and the element it stands for.
+class Bound(name :: String, element :: Found)
+
+// One field read by a rule, for the message: `text = value`.
+class Read(text :: String, value :: String, at)
+
+// What a rule can see while it runs.
+//   contract, payload
+//   bound   the bound names, the innermost first
+//   reads   the fields read so far, in order (the only part that changes)
+class Scope(contract :: Contract, payload, bound :: List, mutable reads :: List):
+  // Notes a field or an aggregate, once.
+  method note(text :: String, value :: String, at):
+    let already:
+      for any (r :: Read: reads):
+        r.text == text
+    unless already
+    | reads := reads.add(Read(text, value, at))
+
+  // For the body of a FOR EACH or SUM, for one element. It starts with a
+  // copy of the fields read so far, so what is read for one element does not
+  // show up in the message about another.
+  method inside(name :: String, element :: Found) :: Scope:
+    Scope(contract, payload, [Bound(name, element), & bound], reads)
+
+// Follows a path from the payload, or from the element that its first name
+// stands for. The declared type is followed along with it, since only the
+// type says whether a string is a timestamp.
+//
+// It stops early at a null or missing object. In a rule that passed the type
+// checker, that can happen only when looking for where an error points.
+fun find(p :: Path, scope :: Scope) :: Found:
+  let b = scope.bound.find(fun (b :: Bound): b.name == p.names[0])
+  let first:
+    if b
+    | (b :: Bound).element
+    | field_of(scope.payload, scope.contract.fields, p.names[0], "")
+  for values(found :: Found = first) (name: p.names.drop(1)):
+    match without_null(found.type)
+    | TObject(fields):
+        if found.node && is_object(found.node)
+        | field_of(found.node, fields, name, found.path)
+        | found
+
+fun field_of(object, fields :: List, name :: String, path :: String) :: Found:
+  let field :: Field = fields.find(fun (f :: Field): f.name == name)
+  let member = find_member(object, name)
+  let node = member && member_value(member)
+  Found(node, node || object, field.type, with_name(path, name))
+
+fun without_null(t :: Type) :: Type:
+  match t
+  | TNullable(inner): inner
+  | ~else: t
+
+// Like `find`, and notes that the rule read the field.
+fun read(p :: Path, scope :: Scope) :: Found:
+  let found = find(p, scope)
+  scope.note(path_text(p), if found.node | shown(found.node) | "missing", found.at)
+  found
+
+fun path_text(p :: Path) :: String:
+  String.join(p.names, ".")
+
+// The elements of the list at `p`, each as a `Found`.
+fun list_elements(p :: Path, scope :: Scope) :: List:
+  let list = find(p, scope)
+  let TList(type) = without_null(list.type)
+  for List (node: elements(list.node), i: 0..):
+    Found(node, node, type, with_index(list.path, i))
+
+// ------------------------------------------------ step 2: evaluating rules
+
+fun holds(e :: Expr, scope :: Scope) :: Boolean:
+  value_of(e, scope)
+
+// Numbers are exact, and a timestamp is its instant (a number of seconds),
+// so `==` and `<` on these values mean what they mean in Covenant.
+fun value_of(e :: Expr, scope :: Scope):
+  match e
+  | Num(_, v): v
+  | Str(_, v): v
+  | Bool(_, v): v
+  | p :: Path: field_value(read(p, scope))
+
+  | Arith(_, op, l, r):
+      let a = value_of(l, scope)
+      let b = value_of(r, scope)
+      match op
+      | "+": a + b
+      | "-": a - b
+      | "*": a * b
+  | Compare(_, op, l, r):
+      let a = value_of(l, scope)
+      let b = value_of(r, scope)
+      match op
+      | "==": a == b
+      | "!=": a != b
+      | "<": a < b
+      | "<=": a <= b
+      | ">": a > b
+      | ">=": a >= b
+
+  | And(_, l, r, _): holds(l, scope) && holds(r, scope)
+  | Or(_, l, r): holds(l, scope) || holds(r, scope)
+  | Not(_, a): !holds(a, scope)
+  | If(_, c, b): !holds(c, scope) || holds(b, scope)
+
+  | IsNull(_, p):
+      let node = read(p, scope).node
+      node && is_null(node)
+  | IsMissing(_, p): !read(p, scope).node
+  | In(_, p, choices):
+      let v = value_of(p, scope)
+      for any (choice: choices):
+        value_of(choice, scope) == v
+  | Matches(_, p, _, regex): matches_whole(regex, value_of(p, scope))
+  | ExactlyOne(_, paths):
+      let count:
+        for values(n = 0) (p: paths):
+          let node = read(p, scope).node
+          if node && !is_null(node) | n + 1 | n
+      count == 1
+
+  // Below, the fields read for each element are not noted in `scope`,
+  // because one field would have many values. The message shows the
+  // aggregate's result, or the list of the FOR EACH.
+  | Sum(_, name, _, l, c, body):
+      let total:
+        for values(sum = 0) (element: list_elements(l, scope)):
+          let inside = scope.inside(name, element)
+          if holds(c, inside) | sum + value_of(body, inside) | sum
+      scope.note(e.src.text, cut(decimal_text(total)), find(l, scope).at)
+      total
+  | Count(_, l):
+      let count = list_elements(l, scope).length()
+      scope.note(e.src.text, to_string(count), find(l, scope).at)
+      count
+  // Reached only inside an OR, a NOT or the condition of an IF; `failures`
+  // handles the others.
+  | ForEach(_, name, _, l, body):
+      read(l, scope)
+      for all (element: list_elements(l, scope)):
+        holds(body, scope.inside(name, element))
+
+// The value of a field that is present and not null.
+fun field_value(f :: Found):
+  match without_null(f.type)
+  | TTimestamp(assumed): read_timestamp(text_of(f.node), assumed)
+  | ~else:
+      cond
+      | is_number(f.node): number_of(f.node)
+      | is_string(f.node): text_of(f.node)
+      | is_bool(f.node): bool_of(f.node)
+
+// ------------------------------------------------- step 2: what failed
+
+// A part of a rule that failed, with the scope it failed in.
+class Failure(part :: Expr, scope :: Scope)
+
+// See the top of this file.
+fun failures(e :: Expr, scope :: Scope) :: List:
+  match e
+  | And(_, l, r, _):
+      let left = failures(l, scope)
+      (if left == [] | failures(r, scope) | left)
+  | If(_, c, b):
+      (if holds(c, scope) | failures(b, scope) | [])
+  | ForEach(_, name, _, l, body):
+      for List (element: list_elements(l, scope)):
+        each f in failures(body, scope.inside(name, element))
+        f
+  | ~else:
+      (if holds(e, scope) | [] | [Failure(e, scope)])
+
+fun check_rules(c :: Contract, payload) :: List:
+  for List (r :: Rule: c.rules):
+    each f in failures(r.body, Scope(c, payload, [], []))
+    problem_at(where(f), rule_message(r, f))
+
+// Where the error points: the first field in the part that failed, but
+// inside FOR EACH the first one that belongs to the innermost element, or
+// else to the next one out. A part without fields points at the first field
+// the rule read, or else at the payload.
+fun where(f :: Failure):
+  let scope = f.scope
+  let paths = paths_in(f.part)
+  let of_elements:
+    for List (b :: Bound: scope.bound):
+      each p :: Path in paths
+      keep_when p.names[0] == b.name
+      p
+  cond
+  | of_elements != []: find(of_elements[0], scope).at
+  | paths != []: find(paths[0], scope).at
+  | scope.reads != []: (scope.reads[0] :: Read).at
+  | ~else: scope.payload
+
+// The fields in `e`, in the order written. Names that `e` binds itself mean
+// nothing outside it, so fields of theirs are left out.
+fun paths_in(e :: Expr) :: List:
+  match e
+  | p :: Path: [p]
+  | Arith(_, _, l, r): paths_in(l) ++ paths_in(r)
+  | Compare(_, _, l, r): paths_in(l) ++ paths_in(r)
+  | And(_, l, r, _): paths_in(l) ++ paths_in(r)
+  | Or(_, l, r): paths_in(l) ++ paths_in(r)
+  | Not(_, a): paths_in(a)
+  | If(_, c, b): paths_in(c) ++ paths_in(b)
+  | IsNull(_, p): [p]
+  | IsMissing(_, p): [p]
+  | In(_, p, _): [p]
+  | Matches(_, p, _, _): [p]
+  | ExactlyOne(_, paths): paths
+  | Count(_, l): [l]
+  | ForEach(_, name, _, l, body): [l, & except(name, paths_in(body))]
+  | Sum(_, name, _, l, c, body): [l, & except(name, paths_in(c) ++ paths_in(body))]
+  | ~else: []   // literals
+
+fun except(name :: String, paths :: List) :: List:
+  paths.filter(~keep: fun (p :: Path): p.names[0] != name)
+
+// rule `positive` failed at `items[0]`: `i.qty > 0` is false (i.qty = 0)
+fun rule_message(r :: Rule, f :: Failure) :: String:
+  let label = r.name || r.body.src.text
+  let part = f.part.src.text
+  let elements:
+    for List (b :: Bound: f.scope.bound.reverse()):
+      "`" +& b.element.path +& "`"
+  let read_values:
+    for List (v :: Read: f.scope.reads):
+      v.text +& " = " +& v.value
+  ("rule `" +& label +& "` failed"
+     +& (if elements == [] | "" | " at " +& String.join(elements, ", "))
+     +& (if !r.name && part == label | "" | ": `" +& part +& "` is false")
+     +& (if read_values == [] | "" | " (" +& String.join(read_values, ", ") +& ")"))

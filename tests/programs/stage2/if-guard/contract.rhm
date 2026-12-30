@@ -1,0 +1,6 @@
+#lang covenant
+contract T v1:
+  fields:
+    m: int?
+  rules:
+    IF m IS NOT NULL THEN m > 3

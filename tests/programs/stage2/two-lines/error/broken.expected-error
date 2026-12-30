@@ -1,0 +1,1 @@
+broken.json:1:7: rule `limits` failed: `n > 0` is false (n = 0)

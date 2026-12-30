@@ -1,0 +1,8 @@
+#lang covenant
+contract T v1:
+  fields:
+    a: int
+    b: int
+    c: int
+  rules:
+    a <= b <= c

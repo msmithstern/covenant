@@ -34,15 +34,18 @@
 (struct json-node (line col) #:transparent)
 (struct json-object json-node (members) #:transparent) ; json-members, in file order
 (struct json-list json-node (items) #:transparent)
-(struct json-string json-node (value) #:transparent)
+;; value: the decoded text, the only part with meaning; text: the string as
+;; written, with its quotes and escapes, for error messages
+(struct json-string json-node (value text) #:transparent)
 ;; value: exact rational, the only part with meaning (12.340 is 12.34, and
 ;; 5.0 is 5); text: the number as written, for error messages
 (struct json-number json-node (value text) #:transparent)
 (struct json-bool json-node (value) #:transparent)
 (struct json-null json-node () #:transparent)
 
-;; One `"key": value` of an object; line and col are the key's.
-(struct json-member (line col key value) #:transparent)
+;; One `"key": value` of an object; line and col are the key's, and text is
+;; the key as written, with its quotes.
+(struct json-member (line col key text value) #:transparent)
 
 ;; Exact numbers are stored in full, so 1e1000000000 would need a billion
 ;; digits. Digits written out in the payload are not limited.
@@ -131,6 +134,10 @@
         (loop)))
     (string->immutable-string (substring text start pos)))
 
+  ;; The payload's text from index `start` up to here.
+  (define (written-from start)
+    (string->immutable-string (substring text start pos)))
+
   (define (read-value)
     (define c (peek))
     (cond
@@ -139,7 +146,9 @@
       [(char=? c #\[) (read-list)]
       [(char=? c #\")
        (define-values (l k) (values line col))
-       (json-string l k (read-string-text))]
+       (define start pos)
+       (define value (read-string-text))
+       (json-string l k value (written-from start))]
       [(memv c (string->list "0123456789-+.")) (read-number)]
       [(char-alphabetic? c)
        (define-values (l k) (values line col))
@@ -191,7 +200,9 @@
     (define (read-member _items check-closed)
       (unless (at? #\") (fail-here "expected a key in double quotes"))
       (define-values (key-line key-col) (values line col))
+      (define start pos)
       (define key (read-string-text))
+      (define key-text (written-from start))
       (define first-use (hash-ref seen key #f))
       (when first-use
         (fail key-line key-col "duplicate key ~s (first at ~a:~a)"
@@ -204,7 +215,7 @@
       (advance!)
       (skip-space!)
       (check-closed)
-      (json-member key-line key-col key (read-value)))
+      (json-member key-line key-col key key-text (read-value)))
     (json-object l k (read-items #\{ #\} read-member)))
 
   (define (read-number)

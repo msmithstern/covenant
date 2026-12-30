@@ -1,0 +1,2 @@
+broken.json:1:11: rule `FOR EACH i IN items: limit > 0` failed at `items[0]`: `limit > 0` is false (limit = 0)
+broken.json:1:11: rule `FOR EACH i IN items: limit > 0` failed at `items[1]`: `limit > 0` is false (limit = 0)

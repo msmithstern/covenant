@@ -1,0 +1,1 @@
+negative.json:1:11: rule `total == SUM(d IN ds: d)` failed (total = 0, SUM(d IN ds: d) = -0.05)

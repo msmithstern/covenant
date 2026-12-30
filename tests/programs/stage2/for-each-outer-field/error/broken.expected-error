@@ -1,0 +1,1 @@
+broken.json:1:32: rule `FOR EACH i IN items: limit >= i.qty` failed at `items[0]`: `limit >= i.qty` is false (limit = 5, i.qty = 9)

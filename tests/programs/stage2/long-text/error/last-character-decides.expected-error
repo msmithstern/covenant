@@ -1,0 +1,1 @@
+last-character-decides.json:1:7: rule `s MATCHES "x*y"` failed (s = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…)

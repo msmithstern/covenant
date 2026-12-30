@@ -115,3 +115,35 @@ This stage checks payloads against contracts at runtime.
 - Valid and invalid timestamps
 - Random patterns compared with Racket's
 - Damaged payloads, to check that nothing crashes
+
+---
+
+## Stage 3: Contradictions and redundancy with Z3 (`programs/stage3/`)
+
+**What it tests:** 
+That a contract is validated with Z3 such that all rules can hold at once and are not redundant.
+
+
+**Layout:** `ok/` contracts give no errors or warnings. `warning/` contracts
+compile, and every warning is listed in `NAME.expected-warnings`. `error/`
+contracts don't compile, with the message in `NAME.expected-error`.
+
+**Cases**
+
+| Test                       | What it checks |
+| -------------------------- | -------------- |
+| ok/payment                 | example clean contract|
+| ok/looks-like-a-conflict   | a contract with rules on the same field passes as long as they don't conflict|
+| error/two-rules-conflict   | two conflicting rules produce an error |
+| error/three-rules-conflict | mix of satisfiable and unsatisfiable rules|
+| warning/redundant          | a redundant rule produces a warning |
+| warning/only-empty-list    | a rule that is only satisfied by an empty list produces a warning |
+
+**Left to the agent** (reviewed by me):
+* Every message in the spec, including "could not decide" (using a fake Z3 that gives up)
+* Conflicts and redundancy for each kind of type and rule: numbers, enums, patterns, timestamps, lists and sums
+* Rules that go over the same list twice
+* Very long lists, past what Z3 can check
+* The proposal's `Order` contract
+* Random contracts and payloads, to check that Z3 and the validator always agree
+* 18 bugs planted on purpose, to check that the tests catch them

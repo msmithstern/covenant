@@ -658,7 +658,7 @@ The value of a null or missing field is left free; the type checker allows its u
 - Four of the agent's earlier contracts can never hold and are left unchanged, because their tests call the parser or validator directly: `numbers`, `literals` and `presence` in stage 1, `no-fields` in stage 2.
 
 ## Stage 4 versions and migrations
-Approved 2026-12-30, except the wording marked *proposed*.
+Approved 2026-12-30.
 
 **Language.**
 
@@ -695,8 +695,8 @@ migrate T v1 -> v2:
 |---|---|
 | v2 rejects a v1 payload | `` t.rhm:7:1: `T` v2 rejects some valid v1 payloads, so a migration is required: rule `n > 5` (11:5) can fail `` |
 | the same, because of a field | `` t.rhm:7:1: `T` v2 rejects some valid v1 payloads, so a migration is required: `m` can be missing `` |
-| only because v1 is open; v2 declares the field (*proposed*) | `` t.rhm:7:1: `T` v1 is open, so it also accepts an undeclared `note` of any type, but v2 declares `note` as string; add `migrate T v1 -> v2`, which drops the undeclared `note`, or make v1 closed `` |
-| only because v1 is open; v2 is closed (*proposed*) | `` t.rhm:7:1: `T` v1 is open, so it also accepts undeclared fields, but v2 is closed; add `migrate T v1 -> v2`, which drops them, or make v1 closed `` |
+| only because v1 is open; v2 declares the field | `` t.rhm:7:1: `T` v1 is open, so it also accepts an undeclared `note` of any type, but v2 declares `note` as string; add `migrate T v1 -> v2`, which drops the undeclared `note`, or make v1 closed `` |
+| only because v1 is open; v2 is closed | `` t.rhm:7:1: `T` v1 is open, so it also accepts undeclared fields, but v2 is closed; add `migrate T v1 -> v2`, which drops them, or make v1 closed `` |
 | the migration breaks v2 | `` t.rhm:12:1: the migration of `T` v1 -> v2 can break v2: rule `n > 5` (11:5) can fail `` |
 | the migration is not needed | `` warning: t.rhm:12:1: `T` v2 already accepts every valid v1 payload, so this migration is not needed `` |
 | undecided | `` warning: t.rhm:12:1: could not decide whether the migration can break rule `n > 5` (11:5) `` |
@@ -707,7 +707,7 @@ migrate T v1 -> v2:
 | `n = 1`, `remove {n}` | `` t.rhm:14:11: `n` is both assigned and removed `` |
 | `migrate T v1 -> v3` | `` t.rhm:12:9: there is no contract `T` v3 `` |
 
-- The errors that say v2 rejects or can break are followed by the whole payload on its own line, `  v1 payload: {"n": 1}`, and for a migration also `  migrated: {"n": 1}`.
+- The first five errors are followed by the whole payload on its own line, `  v1 payload: {"n": 1}`, and for a migration also `  migrated: {"n": 1}`. For the two about an open v1, the payload includes an undeclared field: `  v1 payload: {"n": 1, "note": 5}`.
 - "Only because v1 is open" means that the check would pass if v1 were closed. Both suggested fixes then work. A nested field is named by its path (`card.note`, `items[].note`). If v2 is closed, the second message is used. If the check would fail anyway, the ordinary message is used.
 - Messages for cases not in the table are proposed with the stage plan.
 

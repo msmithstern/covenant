@@ -1,0 +1,2 @@
+undeclared-field.rhm:9:1: `PRODUCER` v1 is open, so it also accepts an undeclared `EXTRA` of any type, but `CONSUMER` v1 declares `EXTRA` as EXTRA_TYPE; declare `EXTRA` in `PRODUCER` v1 or make it closed
+producer takes things the consumer might not have and the consumer takes in a field the producer does not mention 

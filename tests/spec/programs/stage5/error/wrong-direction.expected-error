@@ -1,0 +1,1 @@
+wrong-direction.rhm:12:1: `GradeBook` v1 rejects some valid `GradeDisplay` v1 payloads: rule `score > 0 AND score < 100` (6:5) can fail

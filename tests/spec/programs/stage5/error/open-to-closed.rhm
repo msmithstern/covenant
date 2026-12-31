@@ -1,0 +1,8 @@
+#lang covenant
+contract GradeBook v1:
+  fields:
+    score: int
+closed contract GradeDisplay v1:
+  fields:
+    score: int
+connect GradeBook v1 -> GradeDisplay v1

@@ -1,0 +1,2 @@
+missing-field.rhm:10:1: `CONSUMER` v1 rejects some valid `PRODUCER` v1 payloads: `MAYBE` can be missing
+missing field producer lists it as optional

@@ -1,0 +1,13 @@
+#lang covenant
+contract GradeBook v1:
+  fields:
+    score: int
+  rules:
+    score > 0 AND score < 100
+closed contract GradeDisplay v1:
+  fields:
+    score: int
+    optional final_grade: string
+  rules:
+    score > 0
+connect GradeBook v1 -> GradeDisplay v1

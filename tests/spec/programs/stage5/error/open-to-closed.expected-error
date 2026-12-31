@@ -1,2 +1,1 @@
-open-to-closed.rhm:8:1: `PRODUCER` v1 is open, so it also accepts undeclared fields, but `CONSUMER` v1 is closed; make `PRODUCER` v1 closed
-producer cant be open if consumer is closed
+open-to-closed.rhm:8:1: `GradeBook` v1 is open, so it also accepts undeclared fields, but `GradeDisplay` v1 is closed; make `GradeBook` v1 closed

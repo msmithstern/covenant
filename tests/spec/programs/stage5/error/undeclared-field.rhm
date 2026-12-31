@@ -4,7 +4,7 @@ contract GradeBook v1:
     score: int
   rules:
     score > 0 AND score < 100
-closed contract GradeDisplay v1:
+contract GradeDisplay v1:
   fields:
     score: int
     optional final_grade: string

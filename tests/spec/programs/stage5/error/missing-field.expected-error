@@ -1,2 +1,1 @@
-missing-field.rhm:10:1: `CONSUMER` v1 rejects some valid `PRODUCER` v1 payloads: `MAYBE` can be missing
-missing field producer lists it as optional
+missing-field.rhm:14:1: `GradeDisplay` v1 rejects some valid `GradeBook` v1 payloads: `final_grade` can be missing

@@ -128,7 +128,7 @@ connect Vendor.Order v3 -> Billing.Order v1
 - **Rules:** one per line, optionally named: `name: rule`. Several rules indented under one name are joined with `AND`. A long rule is split by ending the line with `\`. A named rule is a single identifier directly followed by a block. Names appear in error messages.
 - **Keywords:** the uppercase words, and `true`, `false` and `null`, cannot be used as names.
 - **Migrations:** `migrate Name vN -> vM:` followed by a block of `field = value` lines and `remove {…}`. See Stage 4 versions and migrations.
-- **Connections:** `connect Producer vN -> Consumer vM`.
+- **Connections:** `connect Producer vN -> Consumer vM`, and `import "vendor.rhm" as Vendor` for contracts in other files. See Stage 5 connections and imports.
 
 - **No semicolons:** Shrubbery uses `;` to put several things on one line; Covenant rejects it everywhere outside strings and comments (decided 2026-12-26).
 
@@ -213,7 +213,7 @@ From the approved proposal's Errors section. There are three notions of time; ea
    - Static warning: a migration defined between versions that are already compatible.
    - Dynamic: running the migration on stored v1 data. This should produce no errors once the static checks pass.
 
-**Implementation note (not in the proposal; discuss with the user when building stages 4–5).** A run-time failure after a passing check is still possible when: a list exceeds the verified bound N; a contract version changed after the check ran (version drift); a producer doesn't actually validate its output; or the Z3 encoding doesn't match the validator. Tests should cover the cases that can be tested.
+**Implementation note (not in the proposal; discussed 2026-12-31, see the end of Stage 5).** A run-time failure after a passing check is still possible when: a list exceeds the verified bound N; a contract version changed after the check ran (version drift); a producer doesn't actually validate its output; or the Z3 encoding doesn't match the validator. Tests should cover the cases that can be tested.
 
 **Every Z3 counterexample is replayed through the real validator before it is reported.** If the validator disagrees, that is a bug in the encoding: report it as an internal error, never as a user error.
 
@@ -883,6 +883,141 @@ migrate Order v1 -> v2:
 
 Leaving `tracking_number` out of the migration must give "`shipments[0].tracking_number` can be missing"; writing `tracking_number: null` must give "rule `tracked` can fail".
 
+## Stage 5 connections and imports
+Approved 2026-12-31. Nothing here is built yet. Two halves, each verified by the user and committed on its own:
+1. **Connections**, within one file. Wait for the user's tests in `tests/spec/programs/stage5/` first.
+2. **Imports**, only after the user has verified connections. **If they are not finished by the evening of Jan 2, 2027, they are dropped.**
+
+**Language.**
+
+```
+#lang covenant
+import "vendor.rhm" as Vendor
+import "billing.rhm" as Billing
+
+connect Vendor.Order v3 -> Billing.Order v1
+```
+
+- `connect` goes on one line, or continues on an indented line. Within one file: `connect Order v1 -> Invoice v1`.
+- `import "path" as Name` always needs a name, and imported contracts are always written `Name.Contract`. The path is relative to the importing file.
+
+**Core notation**, after the migrations. A contract without a prefix is `(Order 3)`.
+
+```racket
+(import Vendor "vendor.rhm")
+(connect (Vendor Order 3) (Billing Order 1))
+```
+
+**Connections.**
+- The question is stage 4's compatibility: does the consumer accept every valid producer payload as it is? Fields are matched by name.
+- Connections are checked after the versions, in file order. For each, the consumer's fields first, then its rules. The first proven failure is the error.
+- An open producer accepts undeclared fields of any type, as strictly as in stage 4. So it fails against a closed consumer, and against one that declares an optional field the producer does not. This is reported last, so that making the producer closed fixes the connection.
+- The messages do not suggest making the consumer open, because the connection could still fail on an optional field.
+- Migrations are not applied: `connect Order v1 -> Order v2` asks whether v2 accepts v1 payloads unchanged.
+- Connecting a contract to itself is allowed, and passes without asking Z3.
+
+**Imports.**
+- An imported file gets all its own checks first, and its errors point into that file.
+- Imported contracts can be used only in `connect`. Both versions of a migration must be in one file, and versions are compared only within a file.
+- Imports are not passed on: what `vendor.rhm` imports cannot be reached through `Vendor`.
+- Cycles are errors.
+- The importing file must be checked again after an imported file changes. Racket does not do that with a plain `require` (tested 2026-12-31: the imported file's compiled form stays the same); registering the imported file with `register-external-file` does. This needs its own test.
+
+**Messages.** `Order` v1 is at 2:1, `Invoice` v1 at 7:1 with its rule at 11:5, and `connect` at 12:1.
+
+| Case | Message |
+|---|---|
+| a rule | `` t.rhm:12:1: `Invoice` v1 rejects some valid `Order` v1 payloads: rule `n > 5` (11:5) can fail `` |
+| a type | the same start, then `` `n` is int in `Order` v1, but string in `Invoice` v1 `` |
+| a missing field | the same start, then `` `m` can be missing `` |
+| open producer, field declared by the consumer | `` t.rhm:12:1: `Order` v1 is open, so it also accepts an undeclared `note` of any type, but `Invoice` v1 declares `note` as string; declare `note` in `Order` v1 or make it closed `` |
+| open producer, closed consumer | `` t.rhm:12:1: `Order` v1 is open, so it also accepts undeclared fields, but `Invoice` v1 is closed; make `Order` v1 closed `` |
+| `connect Order v1 -> Invoice v2` | `` t.rhm:12:21: there is no contract `Invoice` v2 `` |
+| `connect Order v1 Invoice v1` | `` t.rhm:12:17: expected `->` `` |
+| the same connection twice | `` t.rhm:13:1: duplicate connection `Order` v1 -> `Invoice` v1 (first at 12:1) `` |
+| rule undecided | `` warning: t.rhm:12:1: could not decide whether a valid `Order` v1 payload can break rule `n > 5` (11:5) `` |
+| field undecided | `` warning: t.rhm:12:1: could not decide whether `Invoice` v1 accepts `m` from every valid `Order` v1 payload `` |
+
+- The first five are followed by the whole payload on its own line, `  producer payload: {"n": 1}`, except for different assumed offsets, as in stage 4.
+- The other reasons of stage 4 are worded the same way, with the contracts' names instead of "v1" and "v2".
+- The undecided warnings may end with the note about the list bound.
+
+**Import messages.** The first import is on line 2.
+
+| Case | Message |
+|---|---|
+| `import "vendor.rhm"` | `` main.rhm:2:20: expected `as` `` |
+| `import vendor as Vendor` | `` main.rhm:2:8: expected a file in quotes, such as `"vendor.rhm"` `` |
+| the file does not exist | `` main.rhm:2:8: there is no file `vendor.rhm` `` |
+| an absolute path | `` main.rhm:2:8: the path must be relative to this file `` |
+| then `import "billing.rhm" as Vendor` | `` main.rhm:3:25: `Vendor` is already imported (first at 2:24) `` |
+| `connect Vendr.Order v3 -> …` on line 4 | `` main.rhm:4:9: nothing is imported as `Vendr` `` |
+| no such contract in that file | `` main.rhm:4:9: there is no contract `Vendor.Order` v4 `` |
+| a cycle | `` main.rhm:2:8: this import makes a cycle: main.rhm -> vendor.rhm -> main.rhm `` |
+
+A rule in another file is located by the path in the import: ``rule `total > 0` (billing.rhm:9:5)``.
+
+**Test format.**
+
+```
+programs/stage5/
+  ok/NAME.rhm
+  warning/NAME.rhm + NAME.expected-warnings
+  error/NAME.rhm + NAME.expected-error       without the payload line
+  import/NAME/                               second half
+    main.rhm, and the files it imports
+    main.expected-error or main.expected-warnings   (neither: no output)
+```
+
+As in stage 4, the runner checks that the producer accepts the payload and that the consumer rejects it for the stated reason. In `import/`, file names in messages are relative to the folder.
+
+**Main example.** With the program above, `vendor.rhm` and `billing.rhm` are:
+
+```
+#lang covenant
+closed contract Order v3:
+  fields:
+    id: string
+    currency: enum {"USD", "EUR"}
+    total: int
+  rules:
+    total >= 0
+```
+
+```
+#lang covenant
+contract Order v1:
+  fields:
+    id: string
+    currency: enum {"USD", "EUR", "GBP"}
+    total: decimal
+    optional note: string
+  rules:
+    total > 0
+```
+
+Expected (Z3 may find another payload):
+
+```
+main.rhm:5:1: `Billing.Order` v1 rejects some valid `Vendor.Order` v3 payloads: rule `total > 0` (billing.rhm:9:5) can fail
+  producer payload: {"id": "", "currency": "USD", "total": 0}
+```
+
+With `total > 0` in the vendor's contract it passes. If that contract is then made open, it fails because of `note`.
+
+**What can still fail at run time** after a check passes:
+
+| Cause | What Covenant does |
+|---|---|
+| a list longer than the bound | never reported as passed: "could not decide" |
+| a contract changed after the check | the next compile checks it again; services already deployed are not covered |
+| a producer that does not validate its output | nothing; a limitation in the README |
+| Z3 and the validator disagree | replay and random tests; not proven |
+
+**Tests of the agent:** every message above, nested fields and lists, undecided checks with a fake Z3, and random connections: when one passes, the consumer must accept every random valid producer payload. For imports: subfolders, an error inside an imported file, and checking again after an edit.
+
+**Planted bugs.** Connections: (1) producer and consumer swapped, (2) an open producer treated as closed, (3) a closed consumer treated as open, (4) only the first connection checked, (5) "unknown" treated as passed, (6) replay skipped, (7) the version ignored when finding a contract. Imports: (8) the prefix ignored when two files have a contract of the same name, (9) an imported file not checked itself, (10) no new check after an imported file changes.
+
 ## Build order
 Each stage: plan → user approval → implement with tests → **user verifies** → commit.
 
@@ -900,7 +1035,7 @@ Each stage: plan → user approval → implement with tests → **user verifies*
 | 2 | Runtime validation | 1 | The proposal's payloads pass; hand-broken payloads fail naming the right rule and path |
 | 3 | Z3 for one contract: satisfiability, conflicting rules, redundancy | 2.5 | Counterexamples replayed through the validator; contradictory contracts in `fail` tests |
 | 4 | Versions: compatibility, migration language, preservation check | 2.5 | Order v1→v2 passes; the forgotten-`tracking_number` bug is caught; random migrated v1 payloads all pass v2 |
-| 5 | Connections; then imports across files | 1 | Producer/consumer pairs, including closed consumer + open producer |
+| 5 | Connections; then, once verified, imports across files (dropped if not finished by the evening of Jan 2) | 1 | Producer/consumer pairs, including closed consumer + open producer |
 | 6 | CLI (`covenant check`, `validate`, `migrate`) and error polish | 0.5 | Run the proposal's CLI example |
 | 7 | Lean | 2 | No `sorry`; `#print axioms`; small examples that match the tests |
 | | Buffer | 1.5 | |
@@ -944,7 +1079,6 @@ The README is user-facing prose, and the professor is allergic to AI-written pro
 - **Durations:** a `duration` type, literals like `7 days` and `timestamp ± duration` were left out; add them if the collected constraints need them.
 - **Decimal precision:** `decimal(n)` (at most n digits after the point) was removed 2026-12-29; add it if the collected constraints need it.
 - **JSON keys that aren't identifiers**, like `"content-type"`: how are they named? (Before the user collects real API constraints.)
-- **Imports:** syntax for referring to contracts in other files. (Stage 5.)
 
 ## Known deviations to log in DEVIATIONS.md
 - `==` for equality (the proposal uses `=`).
@@ -954,6 +1088,7 @@ The README is user-facing prose, and the professor is allergic to AI-written pro
 - Added `list(T)`, `timestamp(assume …)`, `SUM … WHERE`, `COUNT`.
 - Patterns use full-string regex via `MATCHES "…"` (the proposal's examples used `LIKE`).
 - Added a static error for a closed consumer connected to an open producer.
+- An open producer also fails against a consumer that declares an optional field the producer does not.
 - Z3 `unknown` and timeouts are reported as "could not be decided" (the proposal doesn't cover them).
 - A migration that leaves out `tracking_number` is reported as a missing field, not as a broken rule.
 - Counterexample payloads are shown whole (the proposal shortens them).

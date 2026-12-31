@@ -107,6 +107,7 @@ How the Z3 checks are tested:
 - The translation of rules to Z3 is tested, not proven correct.
 - Z3 does not recognize that a sum split into `WHERE` parts adds up to the whole sum. For example, whether `SUM(x IN xs: x)` equals `SUM(x IN xs WHERE x > 2: x) + SUM(x IN xs WHERE NOT x > 2: x)` ends in "could not decide".
 - Migrations drop some data. If v1 is open, a payload may have fields that v1 does not declare. Migrating drops such a field if v2 declares a field with the same name, or if v2 is closed. A migration that rebuilds an object also drops any undeclared fields inside it.
+- Checks cover the contracts, not the running services. Covenant cannot tell whether a service validates the data it sends. A service that is already deployed keeps the contract it was built with, so if a contract changes, it must be checked again and the service redeployed. This will also apply to connections between services, which are not built yet.
 - Validation messages contain values from the payload. Those values may be private, so treat the messages like the payloads themselves.
 
 ## More

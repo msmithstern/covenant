@@ -55,6 +55,9 @@ The proposal listed only `SUM(x IN l: e)`. `WHERE` is needed for per-item rules 
 **Added a static error: a closed consumer connected to an open producer.**
 An open producer may send fields its contract doesn't list, so a closed consumer can never be guaranteed to accept its payloads.
 
+**An open producer can also fail against an open consumer (decided 2026-12-31).**
+If the consumer declares an optional field that an open producer does not, the producer may send a field of that name with another type. The connection is then an error, for the same reason as between versions (below). The error suggests declaring the field in the producer or making the producer closed.
+
 **Added a static warning: a list that must be empty.**
 If the `FOR EACH` rules contradict each other for every element, the rules can still all hold when the list is empty. The proposal has no error or warning for this, and it is almost certainly a mistake in the contract.
 
@@ -79,4 +82,4 @@ This changes the copying rule that was first approved for stage 4, where fields 
 ### Structure
 
 **Contracts may live in several files and be imported.**
-The proposal didn't say. Single-file programs come first; imports across files are a later stage (and the first thing cut if time runs short).
+The proposal didn't say. Single-file programs come first. Imports are the second half of stage 5, written `import "vendor.rhm" as Vendor`, and are dropped if they are not finished by the evening of Jan 2, 2027. Imported contracts can be used only in `connect` (decided 2026-12-31).

@@ -1,0 +1,1 @@
+wrong-type-in-map.rhm:13:21: `x.s` is string, but `ys[]` in v2 is int

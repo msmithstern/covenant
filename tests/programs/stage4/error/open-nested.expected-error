@@ -1,0 +1,1 @@
+open-nested.rhm:7:1: `T` v1 is open, so it also accepts an undeclared `items[].note` of any type, but v2 declares `items[].note` as string; add `migrate T v1 -> v2`, which drops the undeclared `items[].note`, or make v1 closed

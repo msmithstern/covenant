@@ -1,0 +1,1 @@
+breaks-count.rhm:12:1: the migration of `T` v1 -> v2 can break v2: rule `COUNT(xs) == 3` (11:5) can fail

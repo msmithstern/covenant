@@ -1,0 +1,1 @@
+condition-not-bool.rhm:13:10: `n` is int, but `IF` needs bool

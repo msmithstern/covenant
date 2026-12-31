@@ -1,0 +1,11 @@
+#lang covenant
+contract T v1:
+  fields:
+    xs: list(int)
+  rules:
+    FOR EACH y IN xs: y > 0
+contract T v2:
+  fields:
+    xs: list(int)
+  rules:
+    FOR EACH x IN xs: x > 1

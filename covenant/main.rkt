@@ -7,14 +7,14 @@
 ;; `(multi (group ...) ...)` syntax object.
 ;;
 ;; The program is parsed and checked here, at compile time, so a failed check
-;; makes `raco make` fail. The checks of the rules use Z3 (check.rhm) and may
-;; also print warnings. Running a file does nothing yet: payloads are
+;; makes `raco make` fail. The checks with Z3 (check.rhm for each contract,
+;; versions.rhm between versions) may also print warnings. Running a file does nothing yet: payloads are
 ;; validated by validate.rhm, and the command for it is stage 6.
 
 (require (for-syntax racket/base
                      (only-in (lib "covenant/parse.rhm") parse_program)
                      (only-in (lib "covenant/types.rhm") check_program)
-                     (only-in (lib "covenant/check.rhm") check_rules)))
+                     (only-in (lib "covenant/versions.rhm") check_all)))
 
 (provide (rename-out [covenant-module-begin #%module-begin]))
 
@@ -23,7 +23,7 @@
     [(_ body)
      (let ([program (parse_program #'body)])
        (check_program program)
-       (check_rules program))]
+       (check_all program))]
     [(_) (void)])                       ; an empty file
   #'(#%module-begin))
 

@@ -1,0 +1,26 @@
+#lang covenant
+contract T v1:
+  fields:
+    n: int
+    card:
+      object?:
+        last4: string
+        old: int
+    items:
+      list:
+        sku: string
+    raw: object
+contract T v2:
+  fields:
+    n: int
+    card:
+      object?:
+        last4: string
+        optional brand: string
+    items:
+      list:
+        sku: string
+        optional note: string
+    raw: object
+    optional extra: int
+migrate T v1 -> v2

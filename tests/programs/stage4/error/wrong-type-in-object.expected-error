@@ -1,0 +1,1 @@
+wrong-type-in-object.rhm:13:18: `s` is string, but `card.brand` in v2 is int

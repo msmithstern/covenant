@@ -1,0 +1,15 @@
+#lang covenant
+// Two different nested sums, which six orders with five parts can make differ
+// by 300.
+contract T v1:
+  fields:
+    orders:
+      list:
+        parts:
+          list:
+            q: int
+            r: int
+  rules:
+    FOR EACH o IN orders: FOR EACH p IN o.parts: p.q <= 10
+    FOR EACH o IN orders: FOR EACH p IN o.parts: p.r == 0
+    SUM(o IN orders: SUM(p IN o.parts: p.q)) - SUM(o IN orders: SUM(p IN o.parts: p.r)) <= 250

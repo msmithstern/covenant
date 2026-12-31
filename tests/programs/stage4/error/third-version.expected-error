@@ -1,0 +1,1 @@
+third-version.rhm:5:1: `T` v3 rejects some valid v2 payloads, so a migration is required: rule `n > 0` (9:5) can fail

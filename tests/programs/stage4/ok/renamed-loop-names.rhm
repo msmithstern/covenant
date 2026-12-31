@@ -1,0 +1,21 @@
+#lang covenant
+closed contract T v1:
+  fields:
+    n: int
+    orders:
+      list:
+        parts:
+          list:
+            q: int
+  rules:
+    n == SUM(o IN orders: SUM(i IN o.parts: i.q))
+closed contract T v2:
+  fields:
+    n: int
+    orders:
+      list:
+        parts:
+          list:
+            q: int
+  rules:
+    n == SUM(a IN orders: SUM(b IN a.parts: b.q))

@@ -1,0 +1,24 @@
+#lang covenant
+contract T v1:
+  fields:
+    orders:
+      list:
+        c: int
+        parts:
+          list:
+            q: int
+  rules:
+    FOR EACH o IN orders: o.c > 0 AND (FOR EACH p IN o.parts: p.q > 1)
+contract T v2:
+  fields:
+    rows:
+      list:
+        cells:
+          list:
+            both: int
+            c: int?
+  rules:
+    FOR EACH r IN rows: FOR EACH x IN r.cells: x.both > 2 AND x.c IS NOT NULL
+migrate T v1 -> v2:
+  rows = MAP(o IN orders: {cells: MAP(p IN o.parts: {both: o.c + p.q, c: IF o.c > 0 THEN p.q ELSE null})})
+  remove {orders}

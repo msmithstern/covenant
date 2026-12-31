@@ -1,0 +1,9 @@
+#lang covenant
+contract T v1:
+  fields:
+    t: timestamp(assume "-05:00")
+
+
+contract T v2:
+  fields:
+    t: timestamp(assume "-05:00")

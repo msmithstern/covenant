@@ -1,0 +1,1 @@
+open-and-rule.rhm:5:1: `T` v2 rejects some valid v1 payloads, so a migration is required: rule `n > 5` (10:5) can fail

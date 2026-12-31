@@ -1,0 +1,1 @@
+required-plain-list.rhm:7:1: `T` v2 rejects some valid v1 payloads, so a migration is required: `tags` does not declare the type of its elements in v1, so they can have any type

@@ -114,7 +114,7 @@ import:
 
 export:
   Query
-  RuleFails HasElement
+  RuleFails HasElement Breaks
   encode
   payload_text
   uses_high_characters
@@ -129,6 +129,11 @@ class RuleFails(rule :: Rule)
 // The list at `path` has an element, such as ["orders", "[]", "items"]:
 // some order has an item.
 class HasElement(path :: List)
+// For the version checks (versions.rhm): `rule` fails and everything in
+// `given` holds. Both were made by rewrite.rhm, and the validator cannot run
+// them. `confirm(payload)` checks Z3's payload in another way: it raises an
+// internal error if Z3 was wrong, or else gives the result.
+class Breaks(rule :: Rule, given :: List, confirm)
 
 // The longest list looked for under `copies`.
 def most_elements = 1000
@@ -185,6 +190,9 @@ fun encode(fields :: List, assumed :: List, goal, bound :: Int) :: Query:
   match goal
   | RuleFails(r): enc.state(fails((r :: Rule).body, slots, {}, enc))
   | HasElement(path): enc.state(has_element(path, slots))
+  | Breaks(r, given, _):
+      for (g: given): enc.state(term(g, slots, enc).text)
+      enc.state(fails((r :: Rule).body, slots, {}, enc))
   | ~else: #void
   let declarations:
     for List ([name, sort]: enc.vars):
@@ -336,6 +344,12 @@ fun term(e :: Expr, env :: Map, enc :: Encoder) :: Term:
   | Or(_, l, r): bool("(or " +& text(l) +& " " +& text(r) +& ")")
   | Not(_, a): bool(negated(text(a)))
   | If(_, c, b): bool(implies(text(c), text(b)))
+  | Choose(_, c, yes, no):
+      let [a, b, sort] = same_sort(term(yes, env, enc), term(no, env, enc))
+      Term(choose(text(c), a, b), sort)
+  | IsWhole(_, a):
+      let t = term(a, env, enc)
+      bool(if t.sort == "Int" | "true" | "(is_int " +& t.text +& ")")
 
   | IsNull(_, p): bool(slot_of(p, env).is_null)
   | IsMissing(_, p): bool(negated(slot_of(p, env).present))
@@ -389,7 +403,8 @@ fun term(e :: Expr, env :: Map, enc :: Encoder) :: Term:
 fun rest_of(kind :: String, list :: Slot, sort :: String, name :: String,
             condition :: Expr, body :: Expr, env :: Map, enc :: Encoder,
             last :: String) :: String:
-  let key = [kind, list.at, unnamed(expr_datum(condition), name, env), unnamed(expr_datum(body), name, env)]
+  let own = {name: "#0"}
+  let key = [kind, list.at, unnamed(expr_datum(condition), own, env), unnamed(expr_datum(body), own, env)]
   let known = enc.rests.get(key, #false)
   if known
   | known
@@ -413,20 +428,22 @@ fun rest_of(kind :: String, list :: Slot, sort :: String, name :: String,
 
 // `d` is an expression in the core notation. Two loops share a `rest` only
 // if these are equal, so it must say exactly what is computed. Bound names
-// are replaced by what they stand for: `own`, the loop's own, by "each", and
-// an outer one by its element, such as "orders[0]".
-fun unnamed(d, own :: String, env :: Map):
+// are replaced by what they stand for: an outer one by its element, such as
+// "orders[0]", and the loop's own and those of loops inside it by "#0", "#1"
+// and so on, which no field can be called. `inner` maps those names. So the
+// names a user chose make no difference, but what they stand for does.
+fun unnamed(d, inner :: Map, env :: Map):
   if d is_a PairList
   | let parts = PairList.to_list(d)
-    if parts != [] && parts[0] == #'path
-    | let name = to_string(parts[1])
-      let start:
-        cond
-        | name == own: "each"
-        | env.has_key(name): (env[name] :: Slot).at
-        | ~else: name   // bound inside this loop
-      [#'path, start, & parts.drop(2)]
-    | parts.map(fun (part): unnamed(part, own, env))
+    match parts
+    | []: []
+    | [#'path, first, & more]:
+        let name = to_string(first)
+        [#'path, inner.get(name, #false) || (env[name] :: Slot).at, & more]
+    | [kind, name, list, & more] when kind == #'sum || kind == #'#{for-each}:
+        let deeper = inner ++ {to_string(name): "#" +& inner.length()}
+        [kind, unnamed(list, inner, env), & more.map(fun (part): unnamed(part, deeper, env))]
+    | ~else: parts.map(fun (part): unnamed(part, inner, env))
   | d
 
 // ------------------------------------------------------------- the goals
@@ -507,6 +524,8 @@ fun uses_high_characters(e :: Expr) :: Boolean:
   | Or(_, l, r): some([l, r])
   | Not(_, a): some([a])
   | If(_, c, b): some([c, b])
+  | Choose(_, c, a, b): some([c, a, b])
+  | IsWhole(_, a): some([a])
   | ForEach(_, _, _, _, body): some([body])
   | Sum(_, _, _, _, c, body): some([c, body])
   | ~else: #false
@@ -609,18 +628,3 @@ fun digits_end(n) :: Boolean:
   fun without(d :: Int, factor :: Int) :: Int:
     if d mod factor == 0 | without(d div factor, factor) | d
   without(without(base.denominator(n), 2), 5) == 1
-
-fun string_text(s :: String) :: String:
-  let written:
-    for List (c: s):
-      cond
-      | c == Char"\"": "\\\""
-      | c == Char"\\": "\\\\"
-      | c.to_int() < 0x20: control_text(c.to_int())
-      | ~else: to_string(c)
-  "\"" +& String.append(& written) +& "\""
-
-// A control character as \u00XX.
-fun control_text(n :: Int) :: String:
-  let hex = "0123456789abcdef"
-  "\\u00" +& hex[n div 16] +& hex[n mod 16]

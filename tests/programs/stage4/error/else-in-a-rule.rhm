@@ -1,0 +1,9 @@
+#lang covenant
+contract T v1:
+  fields:
+    b: bool
+  rules:
+    IF b THEN b ELSE b
+contract T v2:
+  fields:
+    b: bool

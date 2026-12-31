@@ -1,0 +1,16 @@
+#lang covenant
+contract Refund v1:
+  fields:
+    id: string
+    amount: int
+    reason: string?
+contract Refund v2:
+  fields:
+    id: string
+    total: int
+    reason: string
+    optional note: string
+migrate Refund v1 -> v2:
+  total = amount
+  reason = IF reason IS NOT NULL THEN reason ELSE "none"
+  remove {amount}

@@ -1,0 +1,1 @@
+required-enum.rhm:7:1: `T` v2 rejects some valid v1 payloads, so a migration is required: `e` can have a value that is not in its enum in v2

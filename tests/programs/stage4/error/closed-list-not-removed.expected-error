@@ -1,0 +1,1 @@
+closed-list-not-removed.rhm:14:9: `old[].x` must be left out: `T` v2 is closed and does not declare it; rebuild the whole list: `new = MAP(…)`

@@ -1,0 +1,1 @@
+wrong-type-in-list.rhm:13:14: `"a"` is string, but `xs[1]` in v2 is int

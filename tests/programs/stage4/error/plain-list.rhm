@@ -1,0 +1,12 @@
+#lang covenant
+contract T v1:
+  fields:
+    tags: list
+
+
+contract T v2:
+  fields:
+    tags: list(string)
+
+
+migrate T v1 -> v2

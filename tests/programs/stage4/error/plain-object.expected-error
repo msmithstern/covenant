@@ -1,0 +1,1 @@
+plain-object.rhm:12:1: `card` is copied from v1, which does not declare its fields, but v2 does

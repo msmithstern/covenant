@@ -10,13 +10,18 @@
 export:
   Place Src
   Program Contract Field Rule
+  Migration Assignment Removal
   Type TInt TDecimal TString TBool TTimestamp TEnum TObject TList TNullable
   Expr Num Str Bool Path Arith Compare And Or Not If
   IsNull IsMissing In Matches ExactlyOne ForEach Sum Count
+  Null MakeObject Member MakeList MapList Choose
+  IsWhole
   type_name
   core_datum
   expr_datum
   program_contracts
+  program_migrations
+  contract_id migration_id
 
 // A position in a file; lines and columns count from 1.
 class Place(source, line :: Int, col :: Int)
@@ -24,11 +29,19 @@ class Place(source, line :: Int, col :: Int)
 // Where something starts, and its text as written (spaces collapsed).
 class Src(at :: Place, text :: String)
 
-class Program(contracts :: List)
+class Program(contracts :: List, migrations :: List)
 class Contract(src :: Src, name :: String, version :: Int, is_closed :: Boolean,
                fields :: List, rules :: List)
 class Field(src :: Src, name :: String, is_optional :: Boolean, type)
 class Rule(src :: Src, name :: maybe(String), body)
+
+// `migrate Order v1 -> v2`, with what it says about v2's fields.
+class Migration(src :: Src, name :: String, name_at :: Place, old :: Int, new :: Int,
+                assignments :: List, removals :: List)
+// `target` and `field` are paths, so that `card.brand = 1` can get its own
+// error; the type checker makes sure that they are single names.
+class Assignment(target, value)
+class Removal(field)
 
 // ------------------------------------------------------------- types
 
@@ -93,16 +106,39 @@ class ForEach(name :: String, name_at :: Place, list :: Path, body :: Expr): ext
 class Sum(name :: String, name_at :: Place, list :: Path, cond :: Expr, body :: Expr): extends Expr
 class Count(list :: Path): extends Expr
 
+// Values that only a migration can write. The parser allows them as a whole
+// value or inside each other, never inside arithmetic or a comparison.
+class Null(): extends Expr
+class MakeObject(members :: List): extends Expr       // {name: value, ...}
+class Member(name :: String, at :: Place, value :: Expr)
+class MakeList(items :: List): extends Expr           // [value, ...]
+class MapList(name :: String, name_at :: Place, list :: Path, body :: Expr): extends Expr
+class Choose(cond :: Expr, yes :: Expr, no :: Expr): extends Expr   // IF ... THEN ... ELSE ...
+
+// Never written by a user: rewrite.rhm uses it to ask Z3 whether a decimal
+// can be read as an int.
+class IsWhole(arg :: Expr): extends Expr
+
 // ---------------------------------------------------- core notation
 
 // The program as Racket data. Rhombus lists are not Racket lists, so this
 // and the function after it are where they are converted (to `PairList`s).
 fun core_datum(p :: Program) :: PairList:
-  form("program", p.contracts.map(contract_datum))
+  form("program", p.contracts.map(contract_datum) ++ p.migrations.map(migration_datum))
 
 // The contracts, for Racket code (the test runner).
 fun program_contracts(p :: Program) :: PairList:
   PairList[& p.contracts]
+
+fun program_migrations(p :: Program) :: PairList:
+  PairList[& p.migrations]
+
+// What tells contracts and migrations apart: ("Order" 1) and ("Order" 1 2).
+fun contract_id(c :: Contract) :: PairList:
+  PairList[c.name, c.version]
+
+fun migration_id(m :: Migration) :: PairList:
+  PairList[m.name, m.old, m.new]
 
 fun form(name :: String, parts :: List) :: PairList:
   PairList.cons(Symbol.from_string(name), PairList[& parts])
@@ -117,6 +153,16 @@ fun field_datum(f :: Field):
   form("field", [Symbol.from_string(f.name),
                  if f.is_optional | #'optional | #'required,
                  type_datum(f.type)])
+
+fun migration_datum(m :: Migration):
+  let sets:
+    for List (a :: Assignment: m.assignments):
+      form("set", [& (a.target :: Path).names.map(Symbol.from_string), expr_datum(a.value)])
+  let removed:
+    for List (r :: Removal: m.removals):
+      Symbol.from_string(String.join((r.field :: Path).names, "."))
+  form("migrate", [Symbol.from_string(m.name), m.old, m.new, & sets,
+                   & (if removed == [] | [] | [form("remove", removed)])])
 
 fun rule_datum(r :: Rule):
   form("rule", [r.name && Symbol.from_string(r.name), expr_datum(r.body)])
@@ -152,3 +198,12 @@ fun expr_datum(e :: Expr):
   | Sum(_, name, _, l, c, body):
       form("sum", [Symbol.from_string(name), expr_datum(l), expr_datum(c), expr_datum(body)])
   | Count(_, l): form("count", [expr_datum(l)])
+  | Null(_): #'null
+  | MakeObject(_, members):
+      form("object", for List (m :: Member: members):
+                       form(m.name, [expr_datum(m.value)]))
+  | MakeList(_, items): form("list", items.map(expr_datum))
+  | MapList(_, name, _, l, body):
+      form("map", [Symbol.from_string(name), expr_datum(l), expr_datum(body)])
+  | Choose(_, c, a, b): form("choose", [expr_datum(c), expr_datum(a), expr_datum(b)])
+  | IsWhole(_, a): form("is-whole", [expr_datum(a)])

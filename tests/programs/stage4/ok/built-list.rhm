@@ -1,0 +1,15 @@
+#lang covenant
+contract T v1:
+  fields:
+    a: int
+    b: int
+  rules:
+    a > 0 AND b > a
+contract T v2:
+  fields:
+    xs: list(int)
+  rules:
+    COUNT(xs) == 3 AND SUM(x IN xs: x) > 9
+migrate T v1 -> v2:
+  xs = [a, b, 7]
+  remove {a, b}

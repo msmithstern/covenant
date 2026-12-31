@@ -58,6 +58,19 @@
 ;;   the checks are called directly; the user's programs also go through
 ;;   `raco make`. An unexpected file fails, and so does an empty folder.
 ;;
+;;   tests/spec/programs/stage4/ (the user's) and tests/programs/stage4/
+;;   (the agent's), alike:
+;;     ok/ warning/ error/  as in stage 3. An error may end with a payload
+;;                    (`  v1 payload: ...`, `  migrated: ...`). Those lines
+;;                    are not in X.expected-error, because Z3 may find a
+;;                    different payload. Instead v1 must accept it, and v2
+;;                    must reject it, or what the migration makes of it, for
+;;                    the reason in the message
+;;     migrate/NAME/  program.rhm must compile without errors or warnings.
+;;                    Migrating X.json must give X.expected.json, compared as
+;;                    JSON values, whatever the order of keys. v1 must accept
+;;                    the first and v2 the second
+;;
 ;; A program X.rhm may have an X.env file of NAME=VALUE lines, set while
 ;; compiling and running it; `$TESTS` in a value is this directory (used
 ;; to point COVENANT_Z3 at a fake z3 in tests/fixtures).
@@ -76,9 +89,11 @@
          covenant/json covenant/read
          (only-in (lib "covenant/parse.rhm") parse_program)
          (only-in (lib "covenant/types.rhm") check_program)
-         (only-in (lib "covenant/check.rhm") check_rules)
+         (only-in (lib "covenant/versions.rhm") check_all)
+         (only-in (lib "covenant/migrate.rhm") run_migration json_text)
          (only-in (lib "covenant/validate.rhm") problem_lines)
-         (only-in (lib "covenant/core.rhm") core_datum program_contracts))
+         (only-in (lib "covenant/core.rhm") core_datum program_contracts program_migrations
+                  contract_id migration_id))
 
 (define-runtime-path here ".")
 
@@ -89,6 +104,47 @@
 
 (define racket (beside-racket "racket"))
 (define raco (beside-racket "raco"))
+
+;; ----- running the parts at the same time -----
+;; The parts do not depend on each other. Without an argument, each runs in
+;; its own process, `racket run-tests.rkt PART`, a few at once; their output is
+;; printed in order. A part that ends without its totals counts as a failure.
+(define parts
+  '("unit" "stage3/warning" "stage4/error" "stage4/warning" "stage4/ok" "stage4/migrate"
+    "stage3/error" "stage3/ok" "stage1" "stage2" "json" "programs"))
+(define chosen (vector->list (current-command-line-arguments)))
+(for ([c (in-list chosen)] #:unless (member c parts))
+  (eprintf "unknown part ~a; the parts are ~a\n" c (string-join parts " "))
+  (exit 2))
+(define (part? name) (member name chosen))
+
+(define totals-line #px"\n(\\d+) passed, (\\d+) failed\n$")
+(define-runtime-path this-file "run-tests.rkt")
+(when (null? chosen)
+  (define slots (make-semaphore 4))
+  (define runs
+    (for/list ([part (in-list parts)])
+      (define result (box ""))
+      (cons result
+            (thread (lambda ()
+                      (call-with-semaphore
+                       slots
+                       (lambda ()
+                         (define out (open-output-string))
+                         (parameterize ([current-output-port out] [current-error-port out])
+                           (system* racket (path->string this-file) part))
+                         (set-box! result (get-output-string out)))))))))
+  (define-values (all-passed all-failed)
+    (for/fold ([p 0] [f 0]) ([r (in-list runs)] [part (in-list parts)])
+      (thread-wait (cdr r))
+      (define text (unbox (car r)))
+      (define m (regexp-match totals-line text))
+      (display (if m (regexp-replace totals-line text "") (format "FAIL  ~a: did not finish\n~a\n" part text)))
+      (if m
+          (values (+ p (string->number (cadr m))) (+ f (string->number (caddr m))))
+          (values p (add1 f)))))
+  (printf "\n~a passed, ~a failed\n" all-passed all-failed)
+  (exit (if (zero? all-failed) 0 1)))
 
 ;; Each program's exports go to a fresh temporary directory: COVENANT_TEST_OUT
 ;; (test-only) makes Covenant resolve export paths against it, so the suite
@@ -195,9 +251,9 @@
 
 ;; ----- unit tests -----
 ;; They run at the same time, a few at once, and are reported in order.
-(define unit-slots (make-semaphore 4))
+(define unit-slots (make-semaphore 3))
 (define unit-runs
-  (for/list ([f (in-list (files-in "unit" #".rkt" #".rhm"))])
+  (for/list ([f (in-list (if (part? "unit") (files-in "unit" #".rkt" #".rhm") '()))])
     (define result (box #f))
     (list f result
           (thread (lambda ()
@@ -347,7 +403,8 @@
                                                 (caddr m) (cadddr m) got))]))
                   (lambda (message) (fail! name (string-append "was rejected:\n" message))))])))
 
-(for ([dir (in-list '("spec/json" "json"))])
+(for (#:when (part? "json")
+      [dir (in-list '("spec/json" "json"))])
   (for ([sub (in-list '("ok" "error"))]
         [check (in-list (list check-json-ok check-json-error))])
     (define where (format "~a/~a" dir sub))
@@ -415,7 +472,8 @@
 ;; Compiles a copy of f, so that nothing is written next to the original. It
 ;; must print exactly `wanted` (#f: the test has no expectation, which was
 ;; already reported). `skip-warnings?` leaves out lines that are warnings.
-(define (check-compiled f ok-expected? wanted #:skip-warnings? [skip-warnings? #f])
+(define (check-compiled f ok-expected? wanted #:skip-warnings? [skip-warnings? #f]
+                        #:replay? [replay? #f])
   (define name (string-append (short f) " (raco make)"))
   (define dir (make-temporary-directory "covenant-test-~a"))
   (define-values (_dir base _d?) (split-path f))
@@ -428,6 +486,7 @@
                             #:unless (and skip-warnings? (string-prefix? l "warning: ")))
                    l)
                  "\n"))
+  (when replay? (set! printed (let-values ([(message _p) (split-payloads printed)]) message)))
   (when wanted
     (cond
       [(not (eq? made? ok-expected?))
@@ -435,11 +494,12 @@
       [(string=? printed wanted) (pass! name)]
       [else (fail! name (format "expected:\n~a\ngot:\n~a" wanted printed))])))
 
-(for ([dir (in-list '("spec/programs" "programs"))]
+(for (#:when (part? "stage1")
+      [dir (in-list '("spec/programs" "programs"))]
       [compile-too? (in-list '(#t #f))])
   (for ([d (in-list (directory-list (build-path here dir)))]
         #:when (directory-exists? (build-path here dir d))
-        #:unless (member (path->string d) '("stage1" "stage2" "stage3" "pass" "fail" "runfail")))
+        #:unless (member (path->string d) '("stage1" "stage2" "stage3" "stage4" "pass" "fail" "runfail")))
     (fail! (format "tests/~a/~a" dir d) "the runner does not know how to check this folder"))
   (for ([sub (in-list '("ok" "error"))]
         [check (in-list (list check-core check-rejected))]
@@ -519,7 +579,8 @@
         [else (fail! (short f) "is not a payload") #f])))
   (unless (ormap values payloads) (fail! (short dir) "has no payloads")))
 
-(for ([dir (in-list '("spec/programs/stage2" "programs/stage2"))])
+(for (#:when (part? "stage2")
+      [dir (in-list '("spec/programs/stage2" "programs/stage2"))])
   (define full (build-path here dir))
   (define names (if (directory-exists? full) (contents full) '()))
   (when (null? names) (fail! (string-append "tests/" dir) "no contracts here"))
@@ -545,11 +606,12 @@
                      [current-environment-variables (env-for f)])
         (define program (parse_program (read_file f (path->string name))))
         (check_program program)
-        (check_rules program))
+        (check_all program))
       (values 'ok (get-output-string printed))))
   (values kind (regexp-replace #rx"\n$" text "")))
 
-(define (check-static f sub compile-too?)
+;; `replay?`: for stage 4, whose errors may end with payloads.
+(define (check-static f sub compile-too? #:replay? [replay? #f])
   (define ok-expected? (not (string=? sub "error")))
   (define wanted
     (case sub
@@ -561,15 +623,19 @@
     [(and (string=? wanted "") (not (string=? sub "ok")))
      (fail! (short f) "its expected file is empty")]
     [else
-     (define-values (kind got) (compile-here f))
+     (define-values (kind all) (compile-here f))
+     (define-values (got payloads) (if replay? (split-payloads all) (values all '())))
+     (define disagreement (and replay? (eq? kind 'rejected) (replay f got payloads)))
      (cond
+       [disagreement (fail! (short f) (format "~a\nin:\n~a" disagreement all))]
        [(not (eq? kind (if ok-expected? 'ok 'rejected))) (fail! (short f) (format "~a:\n~a" kind got))]
        [(string=? got wanted) (pass! (short f))]
        [else (fail! (short f) (format "expected:\n~a\ngot:\n~a" wanted got))])
-     (when compile-too? (check-compiled f ok-expected? wanted))]))
+     (when compile-too? (check-compiled f ok-expected? wanted #:replay? replay?))]))
 
 (for* ([dir (in-list '("spec/programs/stage3" "programs/stage3"))]
-       [sub (in-list '("ok" "warning" "error"))])
+       [sub (in-list '("ok" "warning" "error"))]
+       #:when (part? (string-append "stage3/" sub)))
   (define where (build-path here dir sub))
   (define names (if (directory-exists? where) (contents where) '()))
   (when (null? names) (fail! (format "tests/~a/~a" dir sub) "no programs here"))
@@ -581,19 +647,182 @@
                     (list #".env" (if (string=? sub "error") #".expected-error" #".expected-warnings"))))
        (fail! (short f) "does not belong here")]
       [(not (file-exists? (with-ext f #".rhm"))) (fail! (short f) "has no program next to it")])))
-(for* ([dir (in-list '("spec/programs/stage3" "programs/stage3"))]
+(for* (#:when (part? "stage3/ok")
+      [dir (in-list '("spec/programs/stage3" "programs/stage3"))]
        #:when (directory-exists? (build-path here dir))
        [name (in-list (contents (build-path here dir)))]
        #:unless (member name '("ok" "warning" "error")))
   (fail! (format "tests/~a/~a" dir name) "does not belong here"))
 
+;; ----- stage 4: versions and migrations -----
+
+;; The error without the payload lines at its end, and those lines as
+;; ("v1 payload" . text) pairs.
+(define (split-payloads text)
+  (define payload-line #px"^  (v\\d+ payload|migrated): (.*)$")
+  (define-values (payloads others)
+    (partition (lambda (l) (regexp-match? payload-line l)) (string-split text "\n" #:trim? #f)))
+  (values (string-join others "\n")
+          (for/list ([l payloads]) (let ([m (regexp-match payload-line l)]) (cons (cadr m) (caddr m))))))
+
+(define (find-contract program name version)
+  (for/first ([c (in-list (program_contracts program))]
+              #:when (equal? (contract_id c) (list name version)))
+    c))
+
+;; What the validator must say, for each reason an error can give. A regexp
+;; for the reason, and the start of the validator's message about it (`\\1` is
+;; the field).
+(define reasons
+  '((#px"rule (`.*`) \\([0-9]+:[0-9]+\\) can fail$" "rule \\1 failed")
+    (#px"(`[^`]*`) can be missing$" "\\1 is missing")
+    (#px"(`[^`]*`) can be null$" "\\1 must not be null")
+    (#px"(`[^`]*`) can have a value that is not in its enum in v\\d+$" "\\1 must be one of")
+    (#px"(`[^`]*`) is \\w+ in v\\d+, but \\w+ in v\\d+$" "\\1 must be")
+    (#px"(`[^`]*`) can be a number that is not whole$" "\\1 must be int")
+    (#px"(`[^`]*`) is not declared in v\\d+, which is closed$" "\\1 is not allowed")
+    (#px"(`[^`]*`) can have no time zone$" "\\1 has no time zone")
+    (#px"so (`[^`]*`) can have any type$" "\\1 must be")
+    (#px"`([^`]*)` does not declare the type of its elements in v\\d+, so they can have any type$"
+     "`\\1[]` must")
+    (#px"it also accepts an undeclared (`[^`]*`) of any type" "\\1 must be")
+    (#px"it also accepts undeclared fields, but v\\d+ is closed" "`note` is not allowed")))
+
+(define (without-indexes text) (regexp-replace* #px"\\[\\d+\\]" text "[]"))
+
+;; Checks an error's payloads without Z3: #f if they show what the message
+;; says, or else what is wrong.
+(define (replay f message payloads)
+  (define pair
+    (or (regexp-match #px"the migration of `([^`]*)` v(\\d+) -> v(\\d+) can break" message)
+        (let ([m (regexp-match #px"`([^`]*)` v(\\d+) rejects some valid v(\\d+) payloads" message)])
+          (and m (list (car m) (cadr m) (cadddr m) (caddr m))))
+        (let ([m (regexp-match #px"`([^`]*)` v(\\d+) is open, so.* v(\\d+) (?:declares|is closed)" message)])
+          (and m (list (car m) (cadr m) (caddr m) (cadddr m))))))
+  (define last-line (last (string-split message "\n")))
+  (define reason
+    (for/or ([r (in-list reasons)])
+      (define m (regexp-match (car r) last-line))
+      (and m (without-indexes
+              (string-replace (cadr r) "\\1" (if (pair? (cdr m)) (cadr m) ""))))))
+  (define migrated (assoc "migrated" payloads))
+  (cond
+    [(not pair) (and (pair? payloads) "unexpected payload lines")]
+    [(regexp-match? #rx"without a time zone means" message)
+     (and (pair? payloads) "this error should not have a payload")]
+    [(not reason) "the runner does not know this reason"]
+    [(not (assoc (format "v~a payload" (caddr pair)) payloads)) "the error has no payload"]
+    [else
+     (define program (parse_program (read_file f "t.rhm")))
+     (define name (cadr pair))
+     (define old (string->number (caddr pair)))
+     (define new (string->number (cadddr pair)))
+     (define payload (json_read_string (cdr (car payloads)) "payload"))
+     (define migration
+       (for/first ([m (in-list (program_migrations program))]
+                   #:when (equal? (migration_id m) (list name old new)))
+         m))
+     (define result (if migration (json_text (run_migration program migration payload)) (cdr (car payloads))))
+     (define refused (problem_lines (find-contract program name old) payload "payload"))
+     (define problems
+       (problem_lines (find-contract program name new) (json_read_string result "result") "result"))
+     (cond
+       [(pair? refused) (format "v~a rejects the payload: ~a" old refused)]
+       [(not (equal? (and migration result) (and migrated (cdr migrated))))
+        (format "the migration gives ~a" result)]
+       [(not (for/or ([p (in-list problems)])
+               (string-prefix? (regexp-replace #px"^result:\\d+:\\d+: " (without-indexes p) "") reason)))
+        (format "the validator does not say ~s, but ~s" reason problems)]
+       [else #f])]))
+
+;; A JSON value with the keys of every object sorted.
+(define (sorted datum)
+  (cond
+    [(and (pair? datum) (eq? (car datum) 'object))
+     (cons 'object (sort (for/list ([m (cdr datum)]) (list (car m) (sorted (cadr m)))) string<? #:key car))]
+    [(and (pair? datum) (eq? (car datum) 'list)) (cons 'list (map sorted (cdr datum)))]
+    [else datum]))
+
+(define (check-migration-folder dir)
+  (define names (contents dir))
+  (define program-file (build-path dir "program.rhm"))
+  (define payloads (filter (lambda (n) (and (regexp-match? #rx"[.]json$" n)
+                                            (not (regexp-match? #rx"[.]expected[.]json$" n))))
+                           names))
+  (define (expected-name n) (regexp-replace #rx"[.]json$" n ".expected.json"))
+  (for ([n (in-list names)]
+        #:unless (or (string=? n "program.rhm") (member n payloads)
+                     (member n (map expected-name payloads))))
+    (fail! (short (build-path dir n)) "does not belong here, or has no payload next to it"))
+  (cond
+    [(not (file-exists? program-file)) (fail! (short dir) "has no program.rhm")]
+    [(null? payloads) (fail! (short dir) "has no payloads")]
+    [else
+     (define-values (kind text) (compile-here program-file))
+     (if (and (eq? kind 'ok) (string=? text ""))
+         (pass! (short program-file))
+         (fail! (short program-file) (format "~a:\n~a" kind text)))
+     (when (eq? kind 'ok)
+       (define program (parse_program (read_file program-file "program.rhm")))
+       (define migrations (program_migrations program))
+       (if (not (= (length migrations) 1))
+           (fail! (short program-file) "must have one migration")
+           (for ([n (in-list payloads)])
+             (check-migrated program (car migrations) (build-path dir n)
+                             (build-path dir (expected-name n))))))]))
+
+(define (check-migrated program m payload-file expected-file)
+  (define name (short payload-file))
+  (define-values (contract-name old new) (apply values (migration_id m)))
+  (define (problems version file)
+    (problem_lines (find-contract program contract-name version) (json_read_file file "") ""))
+  (cond
+    [(not (file-exists? expected-file)) (fail! name "has no .expected.json")]
+    [else
+     (with-handlers ([exn:fail? (lambda (e) (fail! name (exn-message e)))])
+       (define got (json_text (run_migration program m (json_read_file payload-file ""))))
+       (cond
+         [(pair? (problems old payload-file))
+          (fail! name (format "the old version rejects it:\n~a" (problems old payload-file)))]
+         [(pair? (problems new expected-file))
+          (fail! name (format "the new version rejects the result:\n~a" (problems new expected-file)))]
+         [(equal? (sorted (json_to_datum (json_read_string got "")))
+                  (sorted (json_to_datum (json_read_file expected-file ""))))
+          (pass! name)]
+         [else (fail! name (format "expected:\n~a\ngot:\n~a" (file->string expected-file) got))]))]))
+
+(for ([dir (in-list '("spec/programs/stage4" "programs/stage4"))]
+      [compile-too? (in-list '(#t #f))])
+  (define full (build-path here dir))
+  (for ([sub (in-list '("ok" "warning" "error" "migrate"))]
+        #:when (part? (string-append "stage4/" sub)))
+    (define where (build-path full sub))
+    (define names (if (directory-exists? where) (contents where) '()))
+    (when (null? names) (fail! (format "tests/~a/~a" dir sub) "nothing here"))
+    (for ([name (in-list names)])
+      (define f (build-path where name))
+      (cond
+        [(string=? sub "migrate")
+         (if (directory-exists? f) (check-migration-folder f) (fail! (short f) "is not a folder"))]
+        [(regexp-match? #rx"[.]rhm$" name) (check-static f sub compile-too? #:replay? #t)]
+        [(not (member (path-get-extension f)
+                      (list #".env" (if (string=? sub "error") #".expected-error" #".expected-warnings"))))
+         (fail! (short f) "does not belong here")]
+        [(not (file-exists? (with-ext f #".rhm"))) (fail! (short f) "has no program next to it")])))
+  (for ([name (in-list (if (directory-exists? full) (contents full) '()))]
+        #:when (part? "stage4/ok")
+        #:unless (member name '("ok" "warning" "error" "migrate")))
+    (fail! (format "tests/~a/~a" dir name) "does not belong here")))
+
 ;; ----- programs that must work -----
-(for ([f (in-list (files-in "programs/pass" #".rhm"))])
+(for (#:when (part? "programs")
+      [f (in-list (files-in "programs/pass" #".rhm"))])
   (check-pass f (short f) (with-ext f #".expected") (with-ext f #".expected-warnings")
               (path-replace-extension f #".files")))
 
 ;; ----- programs that must fail when run -----
-(for ([f (in-list (files-in "programs/runfail" #".rhm"))])
+(for (#:when (part? "programs")
+      [f (in-list (files-in "programs/runfail" #".rhm"))])
   (define name (short f))
   (define expected-file (with-ext f #".expected-error"))
   (define-values (made? _o make-err) (make-program f))
@@ -618,7 +847,8 @@
        [else (pass! name)])]))
 
 ;; ----- programs that must be rejected -----
-(for ([f (in-list (files-in "programs/fail" #".rhm"))])
+(for (#:when (part? "programs")
+      [f (in-list (files-in "programs/fail" #".rhm"))])
   (define name (short f))
   (define expected-file (with-ext f #".expected-error"))
   (define-values (made? out err) (make-program f))
@@ -655,7 +885,8 @@
               f)
             string<? #:key path->string)
       '()))
-(for ([f (in-list example-files)])
+(for (#:when (part? "programs")
+      [f (in-list example-files)])
   (define name (short f))
   (define error-file (example-expect f #".expected-error"))
   (cond

@@ -1,0 +1,1 @@
+duplicate-migration.rhm:13:1: duplicate migration `T` v1 -> v2 (first at 12:1)

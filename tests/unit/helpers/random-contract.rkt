@@ -11,7 +11,7 @@
          (only-in (lib "covenant/types.rhm") check_program)
          (only-in (lib "covenant/core.rhm") program_contracts))
 
-(provide make-random random-contract random-payload longest-list setting)
+(provide make-random random-contract random-migration random-versions random-payload longest-list setting)
 
 (define (setting name default) (or (string->number (or (getenv name) "")) default))
 
@@ -133,15 +133,102 @@ END
 
 ;; -> the contract and its text
 (define (random-contract rules)
+  (define text (contract-text 1 rules ""))
+  (values (car (program_contracts (read-text (string-append "#lang covenant\n" text)))) text))
+
+(define (contract-text version rules more #:fields [fields fields] #:closed? [closed? #f])
+  (define texts (if (number? rules) (for/list ([_ rules]) (statement (rnd 4) '())) rules))
+  (string-append (if closed? "closed " "") (format "contract T v~a:\n  fields:\n" version) fields more
+                 (if (null? texts) "" "\n  rules:\n")
+                 (string-append* (for/list ([r texts]) (format "    ~a\n" r)))))
+
+;; Two versions without a migration: v2 has some other types, and rules that
+;; often follow from v1's. -> the program and its text
+(define (random-versions)
+  (define others
+    '(("    n: int\n" . "    n: decimal\n") ("m: int?" . "m: int") ("optional o" . "o") ("d: decimal" . "d: int")
+      ("e: enum {\"a\", \"b\"}" . "e: enum {\"a\", \"b\", \"c\"}") ("s: string" . "s: enum {\"a\", \"ab\", \"\"}")
+      ("\"-05:00\")?" . "\"-05:00\")") ("bare: list" . "bare: list(int)") ("xs: list(int)" . "xs: list(decimal)")
+      ("optional x: string?" . "optional x: string")))
+  (define changed
+    (for/fold ([f fields]) ([o others] #:when (zero? (rnd 12))) (string-replace f (car o) (cdr o))))
+  (define old (for/list ([_ 2]) (statement (rnd 4) '())))
+  (define new
+    (pick (list (list (car old)) (reverse old) (list (format "(~a) OR ~a" (cadr old) (condition 1 '())))
+                (list (statement (rnd 4) '())))))
   (define text
-    (string-append "#lang covenant\ncontract T v1:\n  fields:\n" fields "\n  rules:\n"
-                   (string-append* (for/list ([_ rules]) (format "    ~a\n" (statement (rnd 4) '()))))))
+    (string-append "#lang covenant\n" (contract-text 1 old "" #:closed? (zero? (rnd 2)))
+                   (contract-text 2 new "" #:fields changed #:closed? (zero? (rnd 4)))))
+  ;; A rule may not fit the changed types; then another try.
+  (define program (with-handlers ([exn:fail:user? (lambda (_) #f)]) (read-text text)))
+  (if program (values program text) (random-versions)))
+
+(define (read-text text)
   (define file (make-temporary-file "covenant-random-~a.rhm"))
   (display-to-file text file #:exists 'truncate)
   (define program (parse_program (read_file file "t.rhm")))
   (delete-file file)
   (check_program program)
-  (values (car (program_contracts program)) text))
+  program)
+
+;; ----- random migrations -----
+;; v2 has the fields of v1 and an optional `extra`, and its own rules. The
+;; migration assigns some of the fields. Every value has the right type, but
+;; may be null, missing or outside the enum where v2 does not allow it.
+;; -> the program and its text
+(define (random-migration old-rules new-rules)
+  (define names '("n" "k" "m" "o" "d" "b" "s" "e" "t" "u" "card" "tags" "xs" "items" "orders" "extra"))
+  (define assigned (for/list ([n names] #:when (zero? (rnd 3))) n))
+  (define removed (for/list ([n '("o" "tags" "m")] #:unless (member n assigned) #:when (zero? (rnd 12))) n))
+  (define text
+    (string-append "#lang covenant\n" (contract-text 1 old-rules "")
+                   (contract-text 2 new-rules "    optional extra: int\n")
+                   "migrate T v1 -> v2" (if (null? (append assigned removed)) "" ":") "\n"
+                   (string-append* (for/list ([n assigned]) (format "  ~a = ~a\n" n (value n '() 2))))
+                   (if (null? removed) "" (format "  remove {~a}\n" (string-join removed ", ")))))
+  (values (read-text text) text))
+
+;; A value for the field, in terms of v1.
+(define (value name scope depth)
+  (define (again [n name]) (value n scope (sub1 depth)))
+  (define (either) (format "IF ~a THEN ~a ELSE ~a" (condition 1 scope) (again) (again)))
+  (define (map-over list-text kind make)
+    (define v (fresh scope))
+    (format "MAP(~a IN ~a: ~a)" v list-text (make (cons (cons v kind) scope))))
+  (if (and (positive? depth) (zero? (rnd 4)))
+      (either)
+      (case name
+        [("n" "k" "extra") (int 1 scope)]
+        [("m") (pick (list "m" "null" (int 1 scope) "o"))]
+        [("o") (pick (list "o" (int 1 scope) (int 1 scope)))]
+        [("d") (pick (list "d * 0.5" "d" (int 0 scope) "d - 1"))]
+        [("b") (condition 1 scope)]
+        [("s") (pick '("s" "e" "\"a\"" "\"ab\"" "\"\""))]
+        [("e") (pick '("e" "\"a\"" "\"b\"" "e"))]
+        [("t") "t"]
+        [("u") (pick '("u" "t" "null"))]
+        [("card") (pick (list "card" "null" (format "{w: ~a}" (int 1 scope))
+                              (format "{w: ~a, x: ~a}" (int 0 scope) (pick '("s" "null" "\"a\"")))))]
+        [("tags") (pick (list "tags" "[]" "[s, \"a\"]" (map-over "items" 'item (lambda (_) "\"ab\""))))]
+        [("xs") (pick (list "xs" (format "[~a]" (int 1 scope)) (format "[~a, ~a]" (int 0 scope) (int 0 scope))
+                            (map-over "xs" 'int (lambda (s) (value "n" s (sub1 depth))))
+                            (map-over "items" 'item (lambda (s) (value "n" s (sub1 depth))))))]
+        [("items")
+         (define (item s) (format "{q: ~a, p: ~a, r: ~a}" (value "n" s 0) (value "d" s 0) (value "m" s (sub1 depth))))
+         (pick (list "items" (map-over "items" 'item item) (map-over "xs" 'int item) (format "[~a]" (item scope))
+                     (format "[~a, ~a]" (item scope) (item scope))))]
+        [("orders")
+         (define (order parts)
+           (lambda (s) (format "{c: ~a, parts: ~a}" (value "n" s 0) (parts s))))
+         (define (part s) (format "{q: ~a}" (value "n" s 0)))
+         (define (inner s)
+           (define v (fresh s))
+           (format "MAP(~a IN ~a.parts: ~a)" v (car (car s)) (part (cons (cons v 'part) s))))
+         (pick (list "orders" (map-over "orders" 'order (order (lambda (s) (string-append (car (car s)) ".parts"))))
+                     (map-over "orders" 'order (order inner))
+                     (map-over "orders" 'order
+                               (order (lambda (s) (format "IF ~a THEN ~a ELSE [~a]" (condition 0 s) (inner s) (part s)))))
+                     (map-over "items" 'item (order (lambda (s) (format "[~a, ~a]" (part s) (part s)))))))])))
 
 (define (random-list make) (string-append "[" (string-join (for/list ([_ (pick '(0 1 1 2 2 3 4 5))]) (make)) ", ") "]"))
 (define (small) (number->string (- (rnd 4) 1)))
@@ -152,7 +239,7 @@ END
 (define (time) (pick '("\"2026-01-01T00:00:00Z\"" "\"2025-12-31T19:00:00-05:00\"" "\"2026-01-01T00:00:00.5Z\"")))
 (define (sometimes make) (and (positive? (rnd 3)) (make)))
 
-(define (random-payload)
+(define (random-payload #:undeclared? [undeclared? #f])
   ;; Lists of equal elements make FOR EACH and SUM rules hold more often.
   (define same (small))
   (define (often-same) (if (zero? (rnd 2)) same (small)))
@@ -162,6 +249,8 @@ END
            (cons "s" (text)) (cons "e" (pick '("\"a\"" "\"b\""))) (cons "t" (time))
            (cons "u" (or-null (lambda () (pick '("\"2026-01-01T00:00:00Z\"" "\"2025-12-31T19:00:00\"")))))
            (cons "bare" (random-list small))
+           ;; Not declared in v1.
+           (cons "extra" (and undeclared? (zero? (rnd 3)) (pick '("1" "\"x\"" "null"))))
            (cons "card" (or-null (lambda () (object (cons "w" (small))
                                                     (cons "x" (sometimes (lambda () (or-null text))))))))
            (cons "tags" (sometimes (lambda () (random-list text))))

@@ -1,0 +1,521 @@
+#lang rhombus
+
+// Turns questions about a migrated payload into questions about the old one.
+//
+//   new_fields(old, new, migration)   what each field of v2 holds, in terms
+//                                     of v1's fields
+//   rewrite_rule(rule, fields)        a rule of v2, as a rule about v1
+//   demands(old, new, fields, ...)    what v2 requires of its fields, as
+//                                     rules about v1
+//
+// ---------------------------------------------------------------------
+// The idea
+//
+// The question "does every migrated payload satisfy this v2 rule?" is about
+// two payloads, the old one and the new one. But the new one is computed from
+// the old one, so every v2 field in the rule can be replaced by the value
+// that the migration gives it. The result is a rule about v1's fields only,
+// and stage 3 already knows how to ask whether that can fail.
+//
+//   migrate T v1 -> v2:                  v2 rule:    total > 0
+//     total = price * 2                  becomes:    price * 2 > 0
+//
+//     lines = MAP(x IN items: {q: x.n})  v2 rule:    FOR EACH l IN lines: l.q > 0
+//                                        becomes:    FOR EACH x IN items: x.n > 0
+//
+//     pair = [a, b]                      v2 rule:    FOR EACH p IN pair: p > 0
+//                                        becomes:    a > 0 AND b > 0
+//
+//     m = IF ok THEN n ELSE null         v2 rule:    m IS NULL
+//                                        becomes:    (IF ok THEN false)
+//                                                      AND (IF NOT ok THEN true)
+//
+// So "proven for lists of every length" means the same as in stage 3, for the
+// same reasons (encode.rhm).
+//
+// The result is only given to Z3. When Z3 finds a payload where it fails, the
+// real migration and the real validator decide (versions.rhm).
+//
+// ---------------------------------------------------------------------
+// How
+//
+// A `Val` says what a v2 field holds. `lookup` finds the Val for a path, and
+// `rewrite` goes through a rule and replaces each use of a path by what it
+// means for that kind of Val.
+//
+// Loops get new names, "~0" for an outermost loop, "~1" for one inside it, so
+// that names from the rule and from the migration cannot be mixed up.
+// ---------------------------------------------------------------------
+
+import:
+  "core.rhm" open
+  "types.rhm" open
+  "regex.rhm" open
+  "timestamp.rhm" open
+
+export:
+  new_fields
+  rewrite_rule
+  demands
+  Demand
+  AddMember ReplaceElements DropZone
+
+// ------------------------------------------------ what a v2 field holds
+
+class Val(): nonfinal
+// Copied from this place in v1. `type` and `is_optional` are v1's.
+//   route   the place with "[]" for list elements: ["items", "[]", "sku"]
+class Old(path :: Path, type :: Type, is_optional :: Boolean, route :: List): extends Val
+// A number, string or bool that an expression about v1 computes.
+class Computed(expr :: Expr): extends Val
+// No value: `what` is "null" or "missing".
+class NoValue(what :: String): extends Val
+class Built(members :: Map): extends Val              // {name: value, ...}
+class Listed(items :: List): extends Val              // [value, ...]
+// MAP(x IN list: value). `element(x, depth)` gives the Val for x, an Old.
+class Mapped(list :: Old, element): extends Val
+class Either(cond :: Expr, yes :: Val, no :: Val): extends Val
+
+// What names mean while rewriting: `names` maps each to its Val, and `depth`
+// counts the loops around the current expression.
+class Env(names :: Map, depth :: Int)
+
+fun find_field(fields :: List, name :: String) :: maybe(Field):
+  fields.find(fun (f :: Field): f.name == name)
+
+fun old_fields(c :: Contract) :: Map:
+  for Map (f :: Field: c.fields):
+    values(f.name, Old(Path(f.src, [f.name], [f.src.at]), f.type, f.is_optional, [f.name]))
+
+// Every v2 field with its Val. Without a migration (#false), a v2 field holds
+// what v1's field of that name holds.
+fun new_fields(old :: Contract, new :: Contract, m :: maybe(Migration)) :: Map:
+  let before = old_fields(old)
+  let assignments = if m | m.assignments | []
+  let removed = (if m | m.removals | []).map(fun (r :: Removal): r.field.names[0])
+  for Map (f :: Field: new.fields):
+    let a = assignments.find(fun (a :: Assignment): a.target.names[0] == f.name)
+    values(f.name,
+           cond
+           | a: val_of(a.value, Env(before, 0))
+           | removed.contains(f.name): NoValue("missing")
+           | ~else: before.get(f.name, NoValue("missing")))
+
+// The Val of a value in a migration.
+fun val_of(v :: Expr, env :: Env) :: Val:
+  match v
+  | Null(_): NoValue("null")
+  | p :: Path: lookup(p, env)
+  | Choose(_, c, yes, no): Either(rewrite_bool(c, env), val_of(yes, env), val_of(no, env))
+  | MakeObject(_, members):
+      Built(for Map (m :: Member: members): values(m.name, val_of(m.value, env)))
+  | MakeList(_, items): Listed(items.map(fun (item): val_of(item, env)))
+  | MapList(_, name, _, l, body):
+      Mapped(lookup(l, env),
+             fun (element, depth): val_of(body, Env(env.names ++ {name: element}, depth)))
+  | ~else: Computed(rewrite(v, env))
+
+fun lookup(p :: Path, env :: Env) :: Val:
+  for values(v = env.names[p.names[0]]) (name: p.names.drop(1)):
+    member(v, name)
+
+// The field `name` of an object. The type checker made sure that a null or
+// missing object is not used, so what comes out for those does not matter.
+fun member(v :: Val, name :: String) :: Val:
+  match v
+  | Old(path, type, _, route):
+      match without_null(type)
+      | TObject(fields):
+          let f = fields && find_field(fields, name)
+          if f
+          | Old(Path(path.src, path.names.add(name), path.places.add(path.src.at)), f.type,
+                f.is_optional, route.add(name))
+          | NoValue("missing")
+      | ~else: NoValue("missing")
+  | Built(members): members.get(name, NoValue("missing"))
+  | Either(c, yes, no): Either(c, member(yes, name), member(no, name))
+  | ~else: NoValue("missing")
+
+// --------------------------------------------- formulas, simplified
+
+// The value of a null or missing field. Guards make sure that it does not
+// matter, so anything may be put in its place.
+class Unused(): extends Expr
+
+fun always(src :: Src) :: Expr: Bool(src, #true)
+fun never(src :: Src) :: Expr: Bool(src, #false)
+
+fun is_bool(e :: Expr, value :: Boolean) :: Boolean:
+  match e
+  | Bool(_, v): v == value
+  | ~else: #false
+
+fun not_(e :: Expr) :: Expr:
+  match e
+  | Bool(src, v): Bool(src, !v)
+  | ~else: Not(e.src, e)
+
+fun and_(a :: Expr, b :: Expr) :: Expr:
+  cond
+  | is_bool(a, #true) || is_bool(b, #false): b
+  | is_bool(b, #true) || is_bool(a, #false): a
+  | ~else: And(a.src, a, b, #false)
+
+fun if_(c :: Expr, b :: Expr) :: Expr:
+  cond
+  | is_bool(c, #true) || is_bool(b, #true): b
+  | is_bool(c, #false): always(c.src)
+  | ~else: If(b.src, c, b)
+
+// `yes` if c holds, else `no`; both are bools.
+fun cases(c :: Expr, yes :: Expr, no :: Expr) :: Expr:
+  and_(if_(c, yes), if_(not_(c), no))
+
+// The same for numbers and strings.
+fun choose_(c :: Expr, yes :: Expr, no :: Expr) :: Expr:
+  cond
+  | yes is_a Unused: no
+  | no is_a Unused: yes
+  | ~else: Choose(yes.src, c, yes, no)
+
+// ------------------------------------------------- what is asked of a Val
+
+fun is_null(v :: Val, src :: Src) :: Expr:
+  match v
+  | Old(path, type, _, _): (if type is_a TNullable | IsNull(src, path) | never(src))
+  | NoValue(what): Bool(src, what == "null")
+  | Either(c, yes, no): cases(c, is_null(yes, src), is_null(no, src))
+  | ~else: never(src)
+
+fun is_missing(v :: Val, src :: Src) :: Expr:
+  match v
+  | Old(path, _, is_optional, _): (if is_optional | IsMissing(src, path) | never(src))
+  | NoValue(what): Bool(src, what == "missing")
+  | Either(c, yes, no): cases(c, is_missing(yes, src), is_missing(no, src))
+  | ~else: never(src)
+
+// Present and not null.
+fun is_usable(v :: Val, src :: Src) :: Expr:
+  and_(not_(is_missing(v, src)), not_(is_null(v, src)))
+
+// A number, string or bool.
+fun scalar(v :: Val, src :: Src) :: Expr:
+  match v
+  | Old(path, _, _, _): path
+  | Computed(e): e
+  | Either(c, yes, no): choose_(c, scalar(yes, src), scalar(no, src))
+  | ~else: Unused(src)
+
+fun count(v :: Val, src :: Src) :: Expr:
+  match v
+  | Old(path, _, _, _): Count(src, path)
+  | Mapped(list, _): Count(src, list.path)
+  | Listed(items): Num(src, items.length())
+  | Either(c, yes, no): choose_(c, count(yes, src), count(no, src))
+  | ~else: Unused(src)
+
+// A new loop over a list of v1: its name, and the Val of an element.
+fun new_loop(list :: Old, depth :: Int, src :: Src):
+  let TList(element) = without_null(list.type)
+  let name = "~" +& depth
+  values(name, Old(Path(src, [name], [src.at]), element, #false, list.route.add("[]")))
+
+// `body(element, depth)` holds for every element of the list `v`.
+fun for_each(v :: Val, depth :: Int, src :: Src, body) :: Expr:
+  fun over(list :: Old, element) :: Expr:
+    let values(name, each) = new_loop(list, depth, src)
+    let inside = body(element(each), depth + 1)
+    if is_bool(inside, #true) | inside | ForEach(src, name, src.at, list.path, inside)
+  match v
+  | list :: Old: over(list, fun (each): each)
+  | Mapped(list, element): over(list, fun (each): element(each, depth + 1))
+  | Listed(items):
+      for values(all = always(src)) (item: items): and_(all, body(item, depth))
+  | Either(c, yes, no):
+      cases(c, for_each(yes, depth, src, body), for_each(no, depth, src, body))
+  | ~else: always(src)
+
+// The sum over the list `v`: `body(element, depth)` gives [condition, number].
+fun sum(v :: Val, depth :: Int, src :: Src, body) :: Expr:
+  fun number(e :: Expr) :: Expr: if e is_a Unused | Num(src, 0) | e
+  fun over(list :: Old, element) :: Expr:
+    let values(name, each) = new_loop(list, depth, src)
+    let [c, n] = body(element(each), depth + 1)
+    Sum(src, name, src.at, list.path, c, number(n))
+  match v
+  | list :: Old: over(list, fun (each): each)
+  | Mapped(list, element): over(list, fun (each): element(each, depth + 1))
+  | Listed(items):
+      for values(total = Num(src, 0)) (item: items):
+        let [c, n] = body(item, depth)
+        Arith(src, "+", total, Choose(src, c, number(n), Num(src, 0)))
+  | Either(c, yes, no): choose_(c, sum(yes, depth, src, body), sum(no, depth, src, body))
+  | ~else: Unused(src)
+
+// --------------------------------------------------- rewriting a rule
+
+fun rewrite_rule(r :: Rule, fields :: Map) :: Rule:
+  Rule(r.src, r.name, rewrite_bool(r.body, Env(fields, 0)))
+
+fun rewrite_bool(e :: Expr, env :: Env) :: Expr:
+  let new = rewrite(e, env)
+  if new is_a Unused | never(e.src) | new
+
+// `e` with every path replaced. Also used for the expressions in a migration,
+// where a path means a v1 field.
+fun rewrite(e :: Expr, env :: Env) :: Expr:
+  let src = e.src
+  fun bool(e :: Expr) :: Expr: rewrite_bool(e, env)
+  match e
+  | p :: Path: scalar(lookup(p, env), src)
+  | Arith(_, op, l, r): of_two(rewrite(l, env), rewrite(r, env), src,
+                               fun (a, b): Arith(src, op, a, b))
+  | Compare(_, op, l, r): of_two(rewrite(l, env), rewrite(r, env), src,
+                                 fun (a, b): Compare(src, op, a, b))
+  | And(_, l, r, _): and_(bool(l), bool(r))
+  | Or(_, l, r): Or(src, bool(l), bool(r))
+  | Not(_, a): not_(bool(a))
+  | If(_, c, b): if_(bool(c), bool(b))
+
+  | IsNull(_, p): is_null(lookup(p, env), src)
+  | IsMissing(_, p): is_missing(lookup(p, env), src)
+  | In(_, p, choices): in_choices(lookup(p, env), choices, src)
+  | Matches(_, p, written, regex): matches(lookup(p, env), written, regex, src)
+  | ExactlyOne(_, paths):
+      let vals = paths.map(fun (p): lookup(p, env))
+      if (for all (v: vals): v is_a Old)
+      | ExactlyOne(src, vals.map(fun (v :: Old): v.path))
+      | let ones:
+          for values(total = Num(src, 0)) (v: vals):
+            Arith(src, "+", total, Choose(src, is_usable(v, src), Num(src, 1), Num(src, 0)))
+        Compare(src, "==", ones, Num(src, 1))
+
+  | Count(_, l): count(lookup(l, env), src)
+  | ForEach(_, name, _, l, body):
+      for_each(lookup(l, env), env.depth, src,
+               fun (element, depth): rewrite_bool(body, Env(env.names ++ {name: element}, depth)))
+  | Sum(_, name, _, l, c, body):
+      sum(lookup(l, env), env.depth, src,
+          fun (element, depth):
+            let inside = Env(env.names ++ {name: element}, depth)
+            [rewrite_bool(c, inside), rewrite(body, inside)])
+  | ~else: e   // literals
+
+fun of_two(a :: Expr, b :: Expr, src :: Src, make) :: Expr:
+  if a is_a Unused || b is_a Unused | Unused(src) | make(a, b)
+
+fun in_choices(v :: Val, choices :: List, src :: Src) :: Expr:
+  match v
+  | Old(path, _, _, _): In(src, path, choices)
+  | Computed(e):
+      for values(any = never(src)) (c: choices):
+        Or(src, any, Compare(src, "==", e, c))
+  | Either(c, yes, no): cases(c, in_choices(yes, choices, src), in_choices(no, choices, src))
+  | ~else: Unused(src)
+
+fun matches(v :: Val, written :: String, regex, src :: Src) :: Expr:
+  match v
+  | Old(path, _, _, _): Matches(src, path, written, regex)
+  // There is no way to compute a string, so it is a literal.
+  | Computed(Str(_, s)): Bool(src, matches_whole(regex, s))
+  | Either(c, yes, no): cases(c, matches(yes, written, regex, src), matches(no, written, regex, src))
+  | ~else: Unused(src)
+
+// ------------------------------------------- what v2 requires of a field
+
+// v2 can also reject a payload because of a field, before its rules run.
+//   reason    how that is reported: "`m` can be null"
+//   shown     the field, as in messages: "items[].sku"
+//   expected  how the validator's own message about it goes on, after the
+//             field's name; #false if v2 accepts the value but reads it
+//             differently
+//   ok        a bool about v1's fields: the field is fine
+//   change    what to do to a payload where `ok` is false so that it shows
+//             the problem, if Z3's payload does not show it already
+//   is_open   it happens only with fields that v1 does not declare
+class Demand(reason :: String, shown :: String, expected :: maybe(String), ok :: Expr,
+             change, is_open :: Boolean)
+
+// Changes to a payload at every place that fits `route`.
+class AddMember(route :: List, name :: String, type)   // a value that is not of this type
+class ReplaceElements(route :: List, type)             // the same, instead of each element
+class DropZone(route :: List, offset :: String)        // write a timestamp without a zone
+
+// `is_kept`: there is no migration, so v2 reads the v1 payload as it is.
+fun demands(old :: Contract, new :: Contract, fields :: Map, is_kept :: Boolean) :: List:
+  let src = new.src
+  let v1 = "v" +& old.version
+  let v2 = "v" +& new.version
+
+  fun problem(reason, shown, expected, ok, ~change: change = #false, ~is_open: is_open = #false):
+    Demand("`" +& shown +& "` " +& reason, shown, expected, ok, change, is_open)
+
+  // Every demand of `ds` matters only when `wrap` lets it through.
+  fun within(ds :: List, wrap) :: List:
+    for List (d :: Demand: ds):
+      Demand(d.reason, d.shown, d.expected, wrap(d.ok), d.change, d.is_open)
+
+  fun of_field(v :: Val, f :: Field, shown :: String, depth :: Int) :: List:
+    of_value(v, f.type, f.is_optional, shown, depth)
+
+  // The value `v` goes where v2 has the type `to`, inside `depth` loops.
+  fun of_value(v :: Val, to :: Type, may_miss :: Boolean, shown :: String,
+               depth :: Int) :: List:
+    let missing = is_missing(v, src)
+    let null = is_null(v, src)
+    let presence:
+      if may_miss | [] | [problem("can be missing", shown, " is missing", not_(missing))]
+    let not_null:
+      if to is_a TNullable
+      | []
+      | [problem("can be null", shown, " must not be null", if_(not_(missing), not_(null)))]
+    presence ++ not_null
+      ++ within(inside(v, without_null(to), shown, depth), fun (ok): if_(is_usable(v, src), ok))
+
+  // The same, for a value that is there and not null.
+  fun inside(v :: Val, to :: Type, shown :: String, depth :: Int) :: List:
+    match v
+    | o :: Old: of_old(o, without_null(o.type), to, shown, depth)
+    | Built(members):
+        match to
+        | TObject(fields) when fields: of_members(v, fields, shown, depth)
+        | ~else: []
+    | Listed(items):
+        match to
+        | TList(element) when element:
+            for List (item: items, i: 0..):
+              each d in of_value(item, element, #false, shown +& "[" +& i +& "]", depth)
+              d
+        | ~else: []
+    | Mapped(_, _):
+        match to
+        | TList(element) when element: of_elements(v, element, shown, depth)
+        | ~else: []
+    | Either(c, yes, no):
+        // Null and missing were handled by the caller, so only what is left.
+        (within(inside(yes, to, shown, depth), fun (ok): if_(and_(c, is_usable(yes, src)), ok))
+           ++ within(inside(no, to, shown, depth), fun (ok): if_(and_(not_(c), is_usable(no, src)), ok)))
+    | ~else: []
+
+  fun of_members(v :: Val, fields :: List, shown :: String, depth :: Int) :: List:
+    for List (f :: Field: fields):
+      each d in of_field(member(v, f.name), f, shown +& "." +& f.name, depth)
+      d
+
+  // One demand for all the elements: it must hold for each.
+  fun of_elements(v :: Val, element :: Type, shown :: String, depth :: Int) :: List:
+    // The demands about an element are found first, for any element. Then
+    // each is put into a loop of its own.
+    let count = element_demands(v, element, shown, depth).length()
+    for List (i: 0..count):
+      let d :: Demand = element_demands(v, element, shown, depth)[i]
+      let ok = for_each(v, depth, src,
+                        fun (each, inner):
+                          (of_value(each, element, #false, shown +& "[]", inner)[i] :: Demand).ok)
+      Demand(d.reason, d.shown, d.expected, ok, d.change, d.is_open)
+
+  fun element_demands(v :: Val, element :: Type, shown :: String, depth :: Int) :: List:
+    match v
+    | o :: Old:
+        let values(_, each) = new_loop(o, depth, src)
+        of_value(each, element, #false, shown +& "[]", depth + 1)
+    | Mapped(list, make):
+        let values(_, each) = new_loop(list, depth, src)
+        of_value(make(each, depth + 1), element, #false, shown +& "[]", depth + 1)
+
+  // A value of v1, whose type is `from` there.
+  fun of_old(o :: Old, from :: Type, to :: Type, shown :: String, depth :: Int) :: List:
+    match [from, to]
+    | [_, TEnum(allowed)] when from is_a TString || from is_a TEnum:
+        let fits:
+          match from
+          | TEnum(choices): (for all (c: choices): allowed.contains(c))
+          | ~else: #false
+        if fits
+        | []
+        | [problem("can have a value that is not in its enum in " +& v2, shown, " must be one of ",
+                   In(src, o.path, allowed.map(fun (c): Str(src, c))))]
+    | [TObject(ours), TObject(theirs)] when theirs: of_object(o, ours, theirs, shown, depth)
+    | [TList(ours), TList(theirs)] when ours && theirs: of_elements(o, theirs, shown, depth)
+    | [TList(ours), TList(theirs)] when theirs:
+        [Demand("`" +& shown +& "` does not declare the type of its elements in " +& v1
+                  +& ", so they can have any type",
+                // No type is wrong for a list that v1's rules keep empty.
+                shown +& "[]", " must be ", Compare(src, "==", Count(src, o.path), Num(src, 0)),
+                ReplaceElements(o.route, theirs), #false)]
+    | [TTimestamp(ours), TTimestamp(theirs)] when is_kept && ours && ours != theirs:
+        of_zone(o, ours, theirs, shown)
+    | [TDecimal(), TInt()]:
+        [problem("can be a number that is not whole", shown, " must be int", IsWhole(src, o.path))]
+    | ~else:
+        if same_kind(from, to)
+        | []
+        | [problem("is " +& type_name(from) +& " in " +& v1 +& ", but " +& type_name(to) +& " in "
+                     +& v2, shown, " must be ", never(src))]
+
+  fun of_object(o :: Old, ours :: maybe(List), theirs :: List, shown :: String,
+                depth :: Int) :: List:
+    let declared:
+      for List (f :: Field: theirs):
+        let name = shown +& "." +& f.name
+        let is_declared = ours && find_field(ours, f.name)
+        let found:
+          cond
+          | is_declared || !f.is_optional: of_field(member(o, f.name), f, name, depth)
+          | ours: undeclared(o.route, f, name)
+          | ~else:
+              [Demand("`" +& shown +& "` does not declare its fields in " +& v1 +& ", so `" +& name
+                        +& "` can have any type",
+                      name, " must be ", never(src), AddMember(o.route, f.name, f.type), #false)]
+        each d in found
+        d
+    declared ++ (if ours | not_in_v2(ours, theirs, fun (f :: Field): member(o, f.name), shown +& ".") | [])
+
+  // An open v1 accepts any value for a field that only v2 declares.
+  fun undeclared(route :: List, f :: Field, shown :: String) :: List:
+    if is_kept && !old.is_closed
+    | [Demand("it also accepts an undeclared `" +& shown +& "` of any type, but " +& v2 +& " declares `"
+                +& shown +& "` as " +& type_name(without_null(f.type)),
+              shown, " must be ", never(src), AddMember(route, f.name, f.type), #true)]
+    | []
+
+  // Fields that v1 declares and a closed v2 does not. With a migration, the
+  // type checker has already refused them.
+  fun not_in_v2(ours :: List, theirs :: List, val_of, prefix :: String) :: List:
+    if is_kept && new.is_closed
+    | for List (f :: Field: ours):
+        skip_when find_field(theirs, f.name)
+        problem("is not declared in " +& v2 +& ", which is closed", prefix +& f.name,
+                " is not allowed", is_missing(val_of(f), src))
+    | []
+
+  fun of_zone(o :: Old, ours :: String, theirs :: maybe(String), shown :: String) :: List:
+    // Away from the first and last day that can be written, so that the
+    // time can be written in the other zone.
+    let early = Compare(src, "<", o.path, Num(src, first_day))
+    let late = Compare(src, ">", o.path, Num(src, last_day))
+    let ok = Or(src, early, late)
+    if theirs
+    | [problem("without a time zone means " +& ours +& " in " +& v1 +& ", but " +& theirs +& " in " +& v2,
+               shown, #false, ok)]
+    | [problem("can have no time zone", shown, " has no time zone", ok,
+               ~change: DropZone(o.route, ours))]
+
+  let of_top:
+    for List (f :: Field: new.fields):
+      let is_new = is_kept && !find_field(old.fields, f.name)
+      each d in if is_new && f.is_optional | undeclared([], f, f.name) | of_field(fields[f.name], f, f.name, 0)
+      d
+  let all = of_top ++ not_in_v2(old.fields, new.fields, fun (f :: Field): old_fields(old)[f.name], "")
+  all.filter(~skip: fun (d :: Demand): is_bool(d.ok, #true))
+
+def first_day = read_timestamp("0000-01-03T00:00:00Z", #false)
+def last_day = read_timestamp("9999-12-29T00:00:00Z", #false)
+
+// Whether every value of `from` has the type `to`, apart from what is inside
+// an object or list.
+fun same_kind(from :: Type, to :: Type) :: Boolean:
+  match [from, to]
+  | [_ :: TInt, _ :: TDecimal]: #true
+  | [_ :: TEnum, _ :: TString]: #true
+  | ~else: type_name(from) == type_name(to)

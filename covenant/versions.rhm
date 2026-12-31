@@ -1,0 +1,324 @@
+#lang rhombus
+
+// The static checks on the versions of a contract (stage 4). They run after
+// the checks on each contract by itself.
+//
+//   check_versions(program)   prints the warnings; raises the first error
+//
+// Two questions, for v1 and v2 of a contract:
+//
+//   compatibility   without a migration: does v2 accept every valid v1
+//                   payload as it is?
+//   preservation    with one: does v2 accept every valid v1 payload once it
+//                   is migrated?
+//
+// Compatibility is asked for each version and the next higher one in the
+// file, unless there is a migration between them. Preservation is asked for
+// every migration.
+//
+// ---------------------------------------------------------------------
+// How a question is answered
+//
+// Both are asked in small parts, in this order, and the first part that can
+// go wrong is the error:
+//
+//   1. each field of v2: can it be missing, null, or of the wrong type?
+//   2. each rule of v2: can it fail?
+//   3. (compatibility only) can a field that v1 does not declare, but accepts
+//      because it is open, be of the wrong type?
+//
+// rewrite.rhm turns each part into a rule about v1's fields. `ask` in
+// check.rhm then looks for a payload where all of v1's rules hold and that
+// rule fails:
+//
+//   Impossible   this part never goes wrong, for lists of any length
+//   Possible     an error, with the payload
+//   Undecided    a warning: "could not decide"
+//
+// Part 3 comes last, so that its message is used only if everything else is
+// fine. The two fixes it suggests, a migration and a closed v1, then work.
+//
+// ---------------------------------------------------------------------
+// Replay
+//
+// `ask` checks that v1's validator accepts the payload. `confirm` below then
+// runs the real migration on it and gives the result to v2's validator, which
+// must reject it, for the reason in the message. Everything goes through JSON
+// text and the JSON reader. If they disagree, that is a bug in Covenant, and
+// is reported as an internal error.
+// ---------------------------------------------------------------------
+
+import:
+  "core.rhm" open
+  "types.rhm" open
+  "timestamp.rhm" open
+  "validate.rhm" open
+  "encode.rhm" open
+  "check.rhm" open
+  "rewrite.rhm" open
+  "migrate.rhm" open
+  "errors.rkt" open
+  "json.rkt" as json
+
+export:
+  check_all
+  check_versions
+  // for the tests
+  pairs_to_check Pair investigate Findings found_nothing
+
+// Two versions to compare. `m` is the migration, or #false. `at` is where
+// errors about them are reported.
+class Pair(at :: Place, old :: Contract, new :: Contract, m :: maybe(Migration))
+
+// Everything that uses Z3, for main.rkt.
+fun check_all(p :: Program):
+  try:
+    check_rules(p)
+    check_versions(p)
+    ~catch _ :: CannotRunZ3: #void
+
+fun check_versions(p :: Program):
+  let bound = list_bound()
+  for (pair: pairs_to_check(p)):
+    check_pair(pair, bound)
+
+// In file order.
+fun pairs_to_check(p :: Program) :: List:
+  fun migration(old :: Contract, new :: Contract) :: Boolean:
+    for any (m :: Migration: p.migrations):
+      m.name == old.name && m.old == old.version && m.new == new.version
+  // The next higher version of `c`, or #false.
+  fun next(c :: Contract) :: maybe(Contract):
+    for values(best :: maybe(Contract) = #false) (d :: Contract: p.contracts):
+      let is_higher = d.name == c.name && d.version > c.version
+      if is_higher && (!best || d.version < best.version) | d | best
+  let unmigrated:
+    for List (c :: Contract: p.contracts):
+      let d = next(c)
+      keep_when d && !migration(c, d)
+      Pair(d.src.at, c, d, #false)
+  let migrated:
+    for List (m :: Migration: p.migrations):
+      Pair(m.src.at, find_contract(p.contracts, m.name, m.old),
+           find_contract(p.contracts, m.name, m.new), m)
+  (unmigrated ++ migrated).sort(fun (a :: Pair, b :: Pair):
+                                  a.at.line < b.at.line
+                                    || (a.at.line == b.at.line && a.at.col < b.at.col))
+
+// ------------------------------------------------------ one pair
+
+// A payload that shows a problem, and what the migration makes of it, as
+// text. `migrated` is #false without a migration, and `payload` too if v2
+// accepts it but reads it differently.
+class Shown(payload :: maybe(String), migrated :: maybe(String))
+
+// The first thing found to go wrong: a sentence for the message, whether it
+// needs an undeclared field, and a payload.
+class Trouble(reason :: String, is_open :: Boolean, shown :: Shown)
+
+// What an investigation found: the first failure or #false, and what could not
+// be decided before it, each as [what, the Undecided].
+class Findings(failure :: maybe(Trouble), undecided :: List)
+
+fun found_nothing(f :: Findings) :: Boolean:
+  !f.failure && f.undecided == []
+
+fun check_pair(pair :: Pair, bound :: Int):
+  let Pair(at, old, new, m) = pair
+  let v1 = "v" +& old.version
+  let v2 = "v" +& new.version
+  let name = "`" +& new.name +& "`"
+  let found = investigate(old, new, m, bound)
+  fun warning(message :: String): warn_at(at.source, at.line, at.col, message)
+
+  let already_said:
+    for values(said :: List = []) ([what, u]: found.undecided):
+      let message:
+        match what
+        | r :: Rule:
+            "could not decide whether " +& (if m | "the migration" | "a valid " +& v1 +& " payload")
+              +& (" can break rule " +& listed([r]))
+        | field:
+            if m
+            | "could not decide whether the migration always gives a valid `" +& field +& "`"
+            | "could not decide whether " +& v2 +& " accepts `" +& field +& "` from every valid " +& v1
+                +& " payload"
+      let text = message +& checked(u, bound)
+      unless said.contains(text) | warning(text)
+      said.add(text)
+
+  let failure = found.failure
+  cond
+  | failure:
+      let message:
+        cond
+        | m: "the migration of " +& name +& " " +& v1 +& " -> " +& v2 +& " can break " +& v2 +& ": "
+               +& failure.reason
+        | failure.is_open: name +& " " +& v1 +& " is open, so " +& failure.reason
+        | ~else: name +& " " +& v2 +& " rejects some valid " +& v1
+                   +& " payloads, so a migration is required: " +& failure.reason
+      let Shown(payload, migrated) = failure.shown
+      static_error_at(at.source, at.line, at.col,
+                      message +& (if payload | "\n  " +& v1 +& " payload: " +& payload | "")
+                        +& (if migrated | "\n  migrated: " +& migrated | ""))
+  // If this cannot be decided, nothing is said: nothing is wrong with the
+  // migration itself.
+  | m && found_nothing(investigate(old, new, #false, bound)):
+      warning(name +& " " +& v2 +& " already accepts every valid " +& v1
+                +& " payload, so this migration is not needed")
+  | ~else: #void
+
+// `m` is #false to ask about the payloads as they are.
+fun investigate(old :: Contract, new :: Contract, m :: maybe(Migration), bound :: Int) :: Findings:
+  let is_kept = !m
+  let fields = new_fields(old, new, m)
+  let all_demands = demands(old, new, fields, is_kept) ++ of_undeclared(old, new, is_kept)
+  let needs_open = all_demands.filter(~keep: fun (d :: Demand): d.is_open)
+  let ordinary = all_demands.filter(~skip: fun (d :: Demand): d.is_open)
+
+  // Continues `so_far` with one part of the question.
+  fun part(so_far :: Findings, what, r :: Rule, given :: List, confirm, failed) :: Findings:
+    if so_far.failure
+    | so_far
+    | match ask("versions", old, old.rules, Breaks(r, given, confirm), bound)
+      | _ :: Impossible: so_far
+      | u :: Undecided: Findings(#false, so_far.undecided.add([what, u]))
+      | Possible(shown): Findings(failed(shown), so_far.undecided)
+
+  fun check_demands(so_far :: Findings, ds :: List) :: Findings:
+    for values(so_far = so_far) (d :: Demand: ds):
+      part(so_far, d.shown, Rule(new.src, #false, d.ok), [],
+           fun (payload): confirm_demand(d, old, new, m, payload),
+           fun (shown): Trouble(d.reason +& (if d.is_open | fixes(old, new, d) | ""),
+                                d.is_open, shown))
+
+  let after_fields = check_demands(Findings(#false, []), ordinary)
+  // The rules of v2 only matter if its fields are fine. For most fields that
+  // is proven by now; for the others it is stated.
+  let unproven:
+    for List (d :: Demand: ordinary):
+      keep_when (for any ([what, _]: after_fields.undecided): what == d.shown)
+      d.ok
+  let after_rules:
+    for values(so_far = after_fields) (r :: Rule: new.rules):
+      part(so_far, r, rewrite_rule(r, fields), unproven,
+           fun (payload): confirm_rule(r, old, new, m, payload),
+           fun (shown): Trouble("rule " +& listed([r]) +& " can fail", #false, shown))
+  check_demands(after_rules, needs_open)
+
+// A closed v2 rejects any field that an open v1 lets through.
+fun of_undeclared(old :: Contract, new :: Contract, is_kept :: Boolean) :: List:
+  if is_kept && !old.is_closed && new.is_closed
+  | let name = unused_name(old.fields ++ new.fields, 0)
+    [Demand("it also accepts undeclared fields, but v" +& new.version +& " is closed", name,
+            " is not allowed", Bool(new.src, #false), AddMember([], name, TString()), #true)]
+  | []
+
+fun unused_name(fields :: List, n :: Int) :: String:
+  let name = if n == 0 | "note" | "note" +& n
+  if (for any (f :: Field: fields): f.name == name) | unused_name(fields, n + 1) | name
+
+fun fixes(old :: Contract, new :: Contract, d :: Demand) :: String:
+  ("; add `migrate " +& old.name +& " v" +& old.version +& " -> v" +& new.version +& "`, which drops "
+     +& (if new.is_closed | "them" | "the undeclared `" +& d.shown +& "`")
+     +& ", or make v" +& old.version +& " closed")
+
+// ---------------------------------------------------------------- replay
+
+fun read_again(tree):
+  json.json_read_string(json_text(tree), "payload")
+
+fun messages(problems :: List) :: List:
+  problems.map(fun (p :: Problem): p.message)
+
+fun disagree(what :: String, payload):
+  internal_error("the validator disagrees with Z3 about two versions: " +& what
+                   +& ", for the payload " +& json_text(payload))
+
+// Z3's payload, with the fields of each object in the order of the contract.
+fun in_order(node, fields :: List):
+  fun value(node, type :: Type):
+    match without_null(type)
+    | TObject(inner) when inner && is_object(node): in_order(node, inner)
+    | TList(element) when element && is_list(node):
+        json_list(elements(node).map(fun (e): value(e, element)))
+    | ~else: node
+  json_object(for List (f :: Field: fields):
+                let m = members(node).find(fun (m): key_of(m) == f.name)
+                keep_when m
+                json_member(f.name, value(member_value(m), f.type)))
+
+// The payload that v2 gets, and the texts to show.
+fun next_payload(old :: Contract, new :: Contract, m :: maybe(Migration), payload):
+  if m
+  | let migrated = read_again(migrate(m, old, new, payload))
+    values(migrated, Shown(json_text(payload), json_text(migrated)))
+  | values(payload, Shown(json_text(payload), #false))
+
+fun confirm_rule(r :: Rule, old :: Contract, new :: Contract, m :: maybe(Migration), payload) :: Shown:
+  let values(result, shown) = next_payload(old, new, m, in_order(payload, old.fields))
+  let wrong_fields = check_payload(new, result)
+  unless wrong_fields == [] | disagree(messages(wrong_fields)[0], payload)
+  unless rule_fails(r, new, result) | disagree("rule " +& name_of(r) +& " holds", payload)
+  shown
+
+fun confirm_demand(d :: Demand, old :: Contract, new :: Contract, m :: maybe(Migration), payload) :: Shown:
+  let changed = read_again(change(in_order(payload, old.fields), d.change))
+  let wrong = validate(old, changed)
+  unless wrong == [] | disagree("v1 rejects it: " +& messages(wrong)[0], changed)
+  if !d.expected
+  | Shown(#false, #false)
+  | let values(result, shown) = next_payload(old, new, m, changed)
+    let start = without_indexes("`" +& d.shown +& "`") +& d.expected
+    unless (for any (message: messages(check_payload(new, result))):
+              without_indexes(message).starts_with(start))
+    | disagree("no problem starts with " +& start, changed)
+    shown
+
+// "items[12].sku" -> "items[].sku"
+fun without_indexes(text :: String) :: String:
+  let values(out, _):
+    for values(out = "", in_index = #false) (c: text):
+      cond
+      | c == Char"[": values(out +& c, #true)
+      | in_index && Char"0" <= c && c <= Char"9": values(out, #true)
+      | ~else: values(out +& c, #false)
+  out
+
+// ---------------------------------------------------- changing a payload
+
+fun change(payload, what):
+  match what
+  | AddMember(route, name, type):
+      change_at(payload, route,
+                fun (object): json_object(members(object).add(json_member(name, wrong_value(type)))))
+  | ReplaceElements(route, type):
+      change_at(payload, route, fun (list): json_list(elements(list).map(fun (_): wrong_value(type))))
+  | DropZone(route, offset):
+      change_at(payload, route,
+                fun (time):
+                  // The time in the assumed zone, without its "Z".
+                  let instant = read_timestamp(text_of(time), offset)
+                  let shift = instant - read_timestamp(timestamp_text(instant).replace("Z", offset), #false)
+                  let local = timestamp_text(instant + shift)
+                  json_string(local.substring(0, local.length() - 1)))
+  | ~else: payload
+
+// Applies `f` to every value that is at `route` and not null.
+fun change_at(node, route :: List, f):
+  if is_null(node)
+  | node
+  | match route
+    | []: f(node)
+    | ["[]", & more]: json_list(elements(node).map(fun (e): change_at(e, more, f)))
+    | [name, & more]:
+        json_object(for List (m: members(node)):
+                      if key_of(m) == name
+                      | json_member(name, change_at(member_value(m), more, f))
+                      | m)
+
+// A value that is not of this type.
+fun wrong_value(type :: Type):
+  match without_null(type)
+  | TInt() || TDecimal(): json_string("x")
+  | ~else: json_number(5)

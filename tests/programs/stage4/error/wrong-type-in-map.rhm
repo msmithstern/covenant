@@ -1,0 +1,13 @@
+#lang covenant
+contract T v1:
+  fields:
+    xs:
+      list:
+        s: string
+contract T v2:
+  fields:
+    ys: list(int)
+
+
+migrate T v1 -> v2:
+  ys = MAP(x IN xs: x.s)

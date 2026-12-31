@@ -1,0 +1,14 @@
+#lang covenant
+contract T v1:
+  fields:
+    a: int
+    b: bool
+  rules:
+    a > 0
+contract T v2:
+  fields:
+    xs: list(int)
+  rules:
+    SUM(x IN xs WHERE x > 0: x) >= COUNT(xs)
+migrate T v1 -> v2:
+  xs = IF b THEN [a, a] ELSE [a]

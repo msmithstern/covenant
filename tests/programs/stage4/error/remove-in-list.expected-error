@@ -1,0 +1,1 @@
+remove-in-list.rhm:13:11: `items.price` cannot be removed on its own; rebuild the whole list without it: `items = MAP(…)`

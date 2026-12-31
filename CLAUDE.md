@@ -52,6 +52,9 @@ covenant/        the language, installed as package "covenant" (--link)
   validate.rhm   checks a payload: fields, then rules (stage 2)
   encode.rhm     questions about rules -> Z3 formulas, and Z3's answers -> payloads (stage 3)
   check.rhm      conflicts, empty lists, redundancy; replays every payload (stage 3)
+  migrate.rhm    runs a migration on a payload (stage 4)
+  rewrite.rhm    v2's rules and what it requires of its fields, in terms of v1 (stage 4)
+  versions.rhm   compatibility and preservation; replays every payload (stage 4)
 tests/
   spec/          tests written by the user (the agent never edits these)
     json/ok/ json/error/ positions.txt   stage 0 (see tests/spec/README.md)
@@ -63,10 +66,10 @@ tests/
     programs/stage4/  the same, and migrate/ (see Stage 4 versions and migrations)
   json/          the agent's JSON tests, same layout as spec/json/
   unit/          unit tests (raco test); helpers/ holds code they share
-  programs/stage1/ stage2/ stage3/  the agent's tests, same layout as in spec/programs/
+  programs/stage1/ stage2/ stage3/ stage4/  the agent's tests, same layout as in spec/programs/
   programs/pass/ fail/ runfail/   with .expected / .expected-error / .expected-warnings
   fixtures/      payloads, fake z3 scripts
-  run-tests.rkt  test runner (from Tally)
+  run-tests.rkt  test runner (from Tally); its parts run at the same time, or one: `racket tests/run-tests.rkt stage4/ok`
 tools/install.rkt  tools/check-setup.rkt
 lean/            Lean model and proofs
 docs/            proposal (+ docs/private/, gitignored)
@@ -262,6 +265,12 @@ Approved 2026-12-23. What the parser produces, printed as Racket data. The `.exp
 | `SUM(x IN items WHERE c: e)` | `(sum x (path items) c e)`; `c` is `#t` without `WHERE` |
 | `COUNT(items)` | `(count (path items))` |
 
+Migrations are printed after the contracts (stage 4). `null` is `null`, `[a, b]` is `(list a b)`, `{x: a}` is `(object (x a))`, `MAP(x IN l: v)` is `(map x (path l) v)` and `IF c THEN a ELSE b` is `(choose c a b)`:
+
+```racket
+(migrate T 1 2 (set total (path amount)) (remove amount))
+```
+
 ## Stage 1 errors
 Approved 2026-12-23. Every message follows `FILE:LINE:COL: `. In the tables `⏎` is a line break.
 
@@ -272,12 +281,12 @@ Approved 2026-12-23. Every message follows `FILE:LINE:COL: `. In the tables `⏎
 - A `;` is reported before any other syntax error in the file, except one in a token before it, such as a bad string escape.
 - Other Shrubbery errors are passed through in the same format, with Shrubbery's own wording.
 
-**Declarations.** `migrate` is an error until stage 4, `connect` until stage 5.
+**Declarations.** `connect` is an error until stage 5.
 
 | Program from line 2 | At | Message |
 |---|---|---|
 | `contarct T v1:⏎  fields:⏎    n: int` | 2:1 | `` expected `contract`, `migrate` or `connect` `` |
-| `migrate T v1 -> v2:⏎  remove {a}` | 2:1 | `` `migrate` is not supported yet `` |
+| `migrate T v1 -> v2:⏎  remove {a}` | 2:9 | `` there is no contract `T` v1 `` (since stage 4) |
 | `contract T 1:⏎  fields:⏎    n: int` | 2:12 | `` expected a version such as `v1` `` |
 | `contract T v1` | 2:14 | `` expected `:` `` |
 | `contract T v1:⏎  rules:⏎    1 == 1` | 2:1 | `` contract `T` v1 has no `fields:` block `` |
@@ -684,11 +693,16 @@ migrate T v1 -> v2:
 - Extra fields of an open v1 are kept, except where v2 is closed or declares that name: then they are dropped. The same goes inside nested objects.
 - A rebuilt object (`{…}`) has only the fields it lists, so undeclared fields inside the old object are dropped.
 - Copying a zoneless `timestamp(assume …)` value writes its offset into the migrated value.
+- Copying a plain `object` to one with fields, or a plain `list` to a `list(T)`, is an error (decided 2026-12-30). This changes the copying rule above, which would silently drop every field that v2 declares.
+- `ELSE` does not know that its condition was false: `ELSE m + 1` needs its own guard. A plain `ELSE m` does not, because Z3 decides (decided 2026-12-30).
+- `IF … ELSE`, `MAP`, `{…}`, `[…]` and `null` are allowed only as a whole value or inside `{…}`, `[…]`, `MAP` or `IF`, not in arithmetic or comparisons (decided 2026-12-30).
 - A value that may be null or missing can be assigned to a field that cannot be: Z3 decides whether v1's rules rule it out. Inside expressions, guards are still required.
 
 **What is checked.** Each version with the next higher one in the file, and every pair with a `migrate`. Migrations only go up.
 - **Compatibility** (no migration): v2 must accept every valid v1 payload as it is, including the undeclared fields that an open v1 accepts.
-- **Preservation** (with a migration): v2 must accept every valid v1 payload once migrated. If the payloads were already compatible, the migration gives a warning; if it also breaks v2, only the error is reported.
+- **Preservation** (with a migration): v2 must accept every valid v1 payload once migrated. If the payloads were already compatible, the migration gives a warning; if it also breaks v2, only the error is reported. If it cannot be decided whether the migration is needed, nothing is said (decided 2026-12-30).
+- **Different assumed offsets**, without a migration, are an error without a payload: v2 accepts the data but reads a different time (decided 2026-12-30).
+- **Order:** syntax, names and types, then the stage 3 checks of each contract, then the versions. Pairs go in file order; for each, v2's fields first, then its rules. The first proven failure is the error.
 
 **Messages.** v1 starts at 2:1, v2 at 7:1 with its rule at 11:5, and the migration at 12:1; blank lines fill the gaps.
 
@@ -717,7 +731,45 @@ migrate T v1 -> v2:
 - The first five errors are followed by the whole payload on its own line, `  v1 payload: {"n": 1}`, and for a migration also `  migrated: {"n": 1}`. For the two about an open v1, the payload includes an undeclared field: `  v1 payload: {"n": 1, "note": 5}`.
 - "Only because v1 is open" means that the check would pass if v1 were closed. Both suggested fixes then work. A nested field is named by its path (`card.note`, `items[].note`). If v2 is closed, the second message is used. If the check would fail anyway, the ordinary message is used.
 - For a deeper field such as `card.issuer.name`, the message still suggests rebuilding the top-level field: `card = {…}`.
-- Messages for cases not in the table are proposed with the stage plan.
+
+More messages, approved 2026-12-30:
+
+| Case | Message |
+|---|---|
+| `migrate T v1 v2` | `` t.rhm:12:13: expected `->` `` |
+| `migrate T v2 -> v1` | `` t.rhm:12:17: a migration must go to a higher version `` |
+| `migrate T v1 -> v2` twice | at the second: `` duplicate migration `T` v1 -> v2 (first at 12:1) `` |
+| `n 5` | `` t.rhm:13:4: expected `=` `` |
+| `n: 5` | `` t.rhm:13:4: unexpected `:`; use `=` to assign `` |
+| `n == 5` | `` t.rhm:13:5: unexpected `==`; use `=` to assign `` |
+| `remove n` | `` t.rhm:13:10: fields to remove go in braces: `remove {…}` `` |
+| `remove {}` | `` t.rhm:13:3: `remove` has no fields `` |
+| `remove {foo}` | `` t.rhm:13:11: `T` v1 has no field `foo` `` |
+| `remove {n, n}` | `` t.rhm:13:14: `n` is removed twice (first at 13:11) `` |
+| `a = {x: 1, x: 2}` | `` t.rhm:13:14: duplicate field `x` (first at 13:8) `` |
+| `n = 1 + (IF b THEN 1 ELSE 2)` | `` t.rhm:13:12: unexpected `IF`; it must be the whole value `` |
+| `card = {foo: 1}` | at the name: `` `card` in v2 has no field `foo` `` |
+| `card = {brand: s}` | at the value: `` `s` is string, but `card.brand` in v2 is int `` |
+| `grade = "D"` | at the value: `` `"D"` is not a value of `grade` `` |
+| v2 is closed, `x` is not removed | `` t.rhm:12:1: `x` must be removed: `T` v2 is closed and does not declare it `` |
+| the same inside `card` | `` t.rhm:12:1: `card.x` must be left out: `T` v2 is closed and does not declare it; rebuild the whole object: `card = {…}` `` |
+| a plain object is copied | `` t.rhm:12:1: `card` is copied from v1, which does not declare its fields, but v2 does `` |
+| a plain list is copied | `` t.rhm:12:1: `tags` is copied from v1, which does not declare the type of its elements, but v2 does `` |
+
+If the value is assigned and not copied by default, the last four point at the value.
+
+What can follow "a migration is required: " or "can break v2: " besides a rule and "can be missing":
+
+- `` `m` can be null `` and `` `e` can have a value that is not in its enum in v2 ``;
+- without a migration only: `` `n` is int in v1, but string in v2 ``; `` `n` can be a number that is not whole ``; `` `x` is not declared in v2, which is closed ``; `` `t` can have no time zone ``; `` `t` without a time zone means -05:00 in v1, but +01:00 in v2 ``; `` `card` does not declare its fields in v1, so `card.brand` can have any type ``; `` `tags` does not declare the type of its elements in v1, so they can have any type ``.
+
+Elements of a v1 list are written `items[].note`. Elements written out in the migration have their index: `shipments[0].carrier`.
+
+Other undecided checks, which may end with the note about the list bound:
+
+- `` warning: t.rhm:7:1: could not decide whether a valid v1 payload can break rule `n > 5` (11:5) ``
+- `` warning: t.rhm:7:1: could not decide whether v2 accepts `m` from every valid v1 payload ``
+- `` warning: t.rhm:12:1: could not decide whether the migration always gives a valid `m` ``
 
 **Test format.**
 
@@ -768,7 +820,7 @@ migrate Refund v1 -> v2:
 {"id": "re_1", "total": 500, "reason": "none", "source": "web"}
 ```
 
-**How Z3 checks it.** Each v2 rule is rewritten in terms of v1 fields, by replacing every v2 field with the value the migration gives it. A loop over `MAP(…)` becomes a loop over the original list, and a loop over `[x]` becomes the rule for `x`. The question is then one that stage 3 answers: is there a payload where all v1 rules hold and this rule fails? Whether a v2 field can be missing, null or outside its enum is asked the same way. What is proven for lists of any length is as in stage 3.
+**How Z3 checks it.** Each v2 rule is rewritten in terms of v1 fields, by replacing every v2 field with the value the migration gives it. A loop over `MAP(…)` becomes a loop over the original list, and a loop over `[x]` becomes the rule for `x`. The question is then one that stage 3 answers: is there a payload where all v1 rules hold and this rule fails? Whether a v2 field can be missing, null or outside its enum is asked the same way. What is proven for lists of any length is as in stage 3. One limit: a sum that is split into `WHERE` parts, such as `SUM(… WHERE c: e) + SUM(… WHERE NOT c: e)`, is not recognized as the whole sum, so for longer lists the result is "could not decide".
 
 **Replay.** v1 must accept the payload Z3 finds, the real migration runs on it, and v2's validator must reject the result for the stated reason. Anything else is an internal error. "Impossible" answers have no payload to replay, so they are tested by migrating random valid v1 payloads, which v2 must accept.
 

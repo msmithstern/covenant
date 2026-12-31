@@ -1,0 +1,15 @@
+#lang covenant
+contract T v1:
+  fields:
+    a: int
+    b: bool
+
+contract T v2:
+  fields:
+    s: string
+    k: enum {"x", "y"}
+  rules:
+    s MATCHES "a*b" AND (IF k == "x" THEN s IN {"ab", "c"})
+migrate T v1 -> v2:
+  s = IF b THEN "ab" ELSE IF a > 0 THEN "b" ELSE "aab"
+  k = IF b THEN "x" ELSE "y"

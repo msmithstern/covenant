@@ -1,0 +1,179 @@
+#lang rhombus
+
+// Runs a migration on a payload.
+//
+//   migrate(m, old, new, payload)   ->  the migrated payload, a JSON tree
+//   json_text(tree)                 ->  the tree as JSON text, on one line
+//
+// The payload must be valid for the old version: the type checker's
+// guarantees, such as "this field is not null here", hold only then.
+//
+// ---------------------------------------------------------------------
+// What happens to each field, for `migrate T v1 -> v2`
+//
+//   assigned         its value is computed from the v1 payload, never from
+//                    fields that were already migrated
+//   removed          dropped
+//   not mentioned    copied
+//   not declared     (possible if v1 is open) copied, unless v2 is closed or
+//     by v1          declares that name. Then it is dropped, because v1 says
+//                    nothing about its type.
+//
+// `copied` applies the same rules inside objects and lists. Two details:
+//   - A timestamp without a zone gets the offset that v1 assumes for it, so
+//     that it stays the same instant whatever v2 assumes.
+//   - A field that is assigned a missing one is left out.
+//
+// The value `[a, b]`, `{x: a}`, `MAP` and `IF` are built here; every other
+// expression means the same as in a rule, and validate.rhm computes it.
+// ---------------------------------------------------------------------
+
+import:
+  "core.rhm" open
+  "types.rhm" open
+  "timestamp.rhm" open
+  "validate.rhm" open
+  "json.rkt" as json
+
+export:
+  migrate
+  run_migration
+  json_text
+  json_string json_number json_list json_object json_member
+
+// `m` is a migration of `p`.
+fun run_migration(p :: Program, m :: Migration, payload):
+  migrate(m, find_contract(p.contracts, m.name, m.old), find_contract(p.contracts, m.name, m.new),
+          payload)
+
+fun migrate(m :: Migration, old :: Contract, new :: Contract, payload):
+  let scope = Scope(old, payload, [], [])
+  let assigned = m.assignments.map(fun (a :: Assignment): a.target.names[0])
+  let removed = m.removals.map(fun (r :: Removal): r.field.names[0])
+  let kept = payload_without(payload, assigned ++ removed)
+  let copies = copied_members(kept, old.fields, new.fields, new.is_closed)
+  let added:
+    for List (a :: Assignment: m.assignments):
+      let name = a.target.names[0]
+      let value = made(a.value, field_type(new.fields, name), scope, new.is_closed)
+      keep_when value
+      json_member(name, value)
+  json_object(copies ++ added)
+
+fun payload_without(payload, names :: List) :: List:
+  members(payload).filter(~skip: fun (m): names.contains(key_of(m)))
+
+fun find_field(fields :: List, name :: String) :: maybe(Field):
+  fields.find(fun (f :: Field): f.name == name)
+
+fun field_type(fields :: List, name :: String) :: Type:
+  (find_field(fields, name) :: Field).type
+
+// -------------------------------------------------------------- copying
+
+// The members of an object of v1, as they go into v2. `ours` and `theirs`
+// are the fields that v1 and v2 declare for it.
+fun copied_members(ms :: List, ours :: List, theirs :: List, is_closed :: Boolean) :: List:
+  for List (m: ms):
+    let our = find_field(ours, key_of(m))
+    let their = find_field(theirs, key_of(m))
+    keep_when our || (!their && !is_closed)
+    if our && their
+    | with_value(m, copied(member_value(m), our.type, their.type, is_closed))
+    | m
+
+// The value `node`, which has the type `from` in v1 and goes where v2 has
+// `to` (or #false, inside a plain `list`).
+fun copied(node, from :: Type, to :: maybe(Type), is_closed :: Boolean):
+  if is_null(node)
+  | node
+  | match [without_null(from), to && without_null(to)]
+    | [TObject(ours), TObject(theirs)] when ours && theirs:
+        json_object(copied_members(members(node), ours, theirs, is_closed))
+    | [TObject(ours), _] when ours:
+        // v2 has a plain `object`: everything is kept.
+        json_object(copied_members(members(node), ours, ours, #false))
+    | [TList(ours), theirs] when ours:
+        let element:
+          match theirs
+          | TList(element): element
+          | ~else: #false
+        json_list(elements(node).map(fun (e): copied(e, ours, element, is_closed)))
+    | [TTimestamp(assumed), _] when assumed && read_timestamp(text_of(node), #false) == "no zone":
+        json_string(text_of(node) +& assumed)
+    | ~else: node
+
+// ------------------------------------------------------- computing values
+
+// The value of `v`, for a field or element of type `to` in v2 (#false inside
+// a plain `object` or `list`). #false if it is a missing field.
+fun made(v :: Expr, to :: maybe(Type), scope :: Scope, is_closed :: Boolean):
+  let type = to && without_null(to)
+  match v
+  | Null(_): json_null()
+  | Choose(_, c, yes, no):
+      made(if holds(c, scope) | yes | no, to, scope, is_closed)
+  | MakeObject(_, parts):
+      let fields:
+        match type
+        | TObject(fields): fields
+        | ~else: #false
+      let present:
+        for List (m :: Member: parts):
+          let value = made(m.value, fields && field_type(fields, m.name), scope, is_closed)
+          keep_when value
+          json_member(m.name, value)
+      json_object(present)
+  | MakeList(_, items):
+      json_list(items.map(fun (item): made(item, element_of(type), scope, is_closed)))
+  | MapList(_, name, _, l, body):
+      let results:
+        for List (element: list_elements(l, scope)):
+          made(body, element_of(type), scope.inside(name, element), is_closed)
+      json_list(results)
+  | p :: Path:
+      let found :: Found = find(p, scope)
+      found.node && copied(found.node, found.type, to, is_closed)
+  | ~else: json_value(value_of(v, scope))
+
+fun element_of(type :: maybe(Type)) :: maybe(Type):
+  match type
+  | TList(element): element
+  | ~else: #false
+
+// --------------------------------------------------------- JSON trees
+
+// The structs of json.rkt. New values have no position in a file; the tree
+// is written as text and read again before it is validated.
+
+fun json_null(): json.#{json-null}(0, 0)
+fun json_string(s :: String): json.#{json-string}(0, 0, s, string_text(s))
+fun json_number(n :: Real): json.#{json-number}(0, 0, n, decimal_text(n))
+fun json_list(items :: List): json.#{json-list}(0, 0, PairList[& items])
+fun json_object(ms :: List): json.#{json-object}(0, 0, PairList[& ms])
+fun json_member(name :: String, value):
+  json.#{json-member}(0, 0, name, string_text(name), value)
+
+fun with_value(m, value):
+  json.#{json-member}(0, 0, key_of(m), json.#{json-member-text}(m), value)
+
+// A number, string or bool computed by an expression.
+fun json_value(v):
+  cond
+  | v is_a Boolean: json.#{json-bool}(0, 0, v)
+  | v is_a String: json_string(v)
+  | ~else: json_number(v)
+
+// Values that were copied are written as they were in the payload.
+fun json_text(node) :: String:
+  cond
+  | is_object(node):
+      let parts:
+        for List (m: members(node)):
+          json.#{json-member-text}(m) +& ": " +& json_text(member_value(m))
+      "{" +& String.join(parts, ", ") +& "}"
+  | is_list(node): "[" +& String.join(elements(node).map(json_text), ", ") +& "]"
+  | is_string(node): json.#{json-string-text}(node)
+  | is_null(node): "null"
+  | json.#{json-bool?}(node): (if json.#{json-bool-value}(node) | "true" | "false")
+  | ~else: json.#{json-number-text}(node)

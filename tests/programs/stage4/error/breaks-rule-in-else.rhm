@@ -1,0 +1,13 @@
+#lang covenant
+contract T v1:
+  fields:
+    n: int
+    b: bool
+
+contract T v2:
+  fields:
+    n: int
+  rules:
+    n > 5
+migrate T v1 -> v2:
+  n = IF b THEN 6 ELSE 5

@@ -1,0 +1,1 @@
+plain-object-assigned.rhm:13:10: `raw` is copied from v1, which does not declare its fields, but v2 does

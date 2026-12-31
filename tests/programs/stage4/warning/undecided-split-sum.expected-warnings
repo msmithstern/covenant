@@ -1,0 +1,1 @@
+warning: undecided-split-sum.rhm:8:1: could not decide whether a valid v1 payload can break rule `n == SUM(x IN xs WHERE x > 2: x) + SUM(x IN xs WHERE NOT x > 2: x)` (13:5) (checked lists of up to 5 elements)

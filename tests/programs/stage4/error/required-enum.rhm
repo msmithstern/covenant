@@ -1,0 +1,9 @@
+#lang covenant
+contract T v1:
+  fields:
+    e: enum {"a", "b", "c"}
+
+
+contract T v2:
+  fields:
+    e: enum {"a", "b"}

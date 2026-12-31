@@ -1,0 +1,1 @@
+assign-inside-int.rhm:13:5: unknown field `x`: `n` is int, not object

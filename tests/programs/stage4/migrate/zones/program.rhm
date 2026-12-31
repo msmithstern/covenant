@@ -1,0 +1,20 @@
+#lang covenant
+contract T v1:
+  fields:
+    t: timestamp(assume "-05:00")
+    u: timestamp(assume "+02:00")?
+    times: list(timestamp(assume "-05:00"))
+    log:
+      object:
+        at: timestamp(assume "-05:00")
+contract T v2:
+  fields:
+    t: timestamp(assume "+09:00")
+    when: timestamp?
+    times: list(timestamp)
+    log:
+      object:
+        at: timestamp
+migrate T v1 -> v2:
+  when = u
+  remove {u}

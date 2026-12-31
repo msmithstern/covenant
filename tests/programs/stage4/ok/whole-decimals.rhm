@@ -1,0 +1,11 @@
+#lang covenant
+contract T v1:
+  fields:
+    d: decimal
+  rules:
+    d > 1
+contract T v2:
+  fields:
+    d: decimal
+  rules:
+    d > 0.5

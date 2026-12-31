@@ -1,0 +1,1 @@
+assign-nested-deeper.rhm:13:3: `card.issuer.name` cannot be assigned on its own; rebuild the whole object: `card = {…}`

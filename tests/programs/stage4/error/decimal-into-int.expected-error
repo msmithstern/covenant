@@ -1,0 +1,1 @@
+decimal-into-int.rhm:13:7: `d * 2` is decimal, but `n` in v2 is int

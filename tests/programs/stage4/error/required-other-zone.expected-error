@@ -1,0 +1,1 @@
+required-other-zone.rhm:7:1: `T` v2 rejects some valid v1 payloads, so a migration is required: `t` without a time zone means -05:00 in v1, but +01:00 in v2

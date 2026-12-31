@@ -1,0 +1,1 @@
+required-nested-rule.rhm:7:1: `T` v2 rejects some valid v1 payloads, so a migration is required: rule `FOR EACH x IN xs: x > 1` (11:5) can fail

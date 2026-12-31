@@ -1,0 +1,13 @@
+#lang covenant
+contract T v1:
+  fields:
+    n: int
+    xs: list(int)
+  rules:
+    n == SUM(x IN xs: x)
+contract T v2:
+  fields:
+    n: int
+    xs: list(int)
+  rules:
+    n == SUM(x IN xs WHERE x > 2: x) + SUM(x IN xs WHERE NOT x > 2: x)

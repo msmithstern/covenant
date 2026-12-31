@@ -1,0 +1,1 @@
+no-else.rhm:13:18: expected `ELSE`; in a migration, `IF` needs a value for both cases

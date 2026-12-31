@@ -19,6 +19,11 @@
 //   primary     ::= literal | path | ( constraint ) | SUM(...) | COUNT(...)
 //                |  EXACTLY ONE OF {...}
 //
+// A migration assigns values, which add to these expressions:
+//
+//   value       ::= IF or THEN value ELSE value  |  null  |  {name: value, ...}
+//                |  [value, ...]  |  MAP(x IN path: value)  |  constraint
+//
 // Sugar is removed here, as it is read: `IS NOT NULL`, `IS PRESENT`,
 // chains of comparisons, and `list:` with fields. Types are not checked
 // here (see types.rhm), only that types are written correctly.
@@ -34,7 +39,7 @@ export:
 
 // Uppercase words of the language, and words that JSON gives a meaning.
 def keywords = ["IF", "THEN", "AND", "OR", "NOT", "IS", "NULL", "MISSING", "PRESENT", "IN",
-                "MATCHES", "EXACTLY", "ONE", "OF", "FOR", "EACH", "SUM", "WHERE", "COUNT",
+                "MATCHES", "EXACTLY", "ONE", "OF", "FOR", "EACH", "SUM", "WHERE", "COUNT", "ELSE", "MAP",
                 "true", "false", "null"]
 
 def comparisons = ["==", "!=", "<", "<=", ">", ">="]
@@ -83,7 +88,7 @@ fun is_identifier(t :: Syntax) :: Boolean:
   t.unwrap() is_a Symbol
 
 // The groups inside a bracketed term or block; #false if `t` is not one.
-// `shape` is #'parens, #'braces or #'block.
+// `shape` is #'parens, #'braces, #'brackets or #'block.
 fun groups_in(t :: maybe(Syntax), shape :: Symbol) :: maybe(List):
   match t && t.unwrap()
   | [tag :: Syntax, group, ...] when tag.unwrap() == shape: [group, ...]
@@ -109,8 +114,9 @@ fun collapse(written :: String) :: String:
   out
 
 // Reads a group's terms from left to right. `start` is where the group
-// starts, for a word that is missing before any term.
-class Cursor(terms :: List, start :: Place, mutable i :: Int):
+// starts, for a word that is missing before any term. `in_value`: it reads a
+// value in a migration, where an IF has an ELSE.
+class Cursor(terms :: List, start :: Place, in_value :: Boolean, mutable i :: Int):
   method peek() :: maybe(Syntax):
     if i < terms.length() | terms[i] | #false
   method next() :: Syntax:
@@ -132,15 +138,15 @@ class Cursor(terms :: List, start :: Place, mutable i :: Int):
 
 def this_word = word
 
-fun cursor(group :: Syntax) :: Cursor:
+fun cursor(group :: Syntax, ~in_value: in_value = #false) :: Cursor:
   let terms = group.unwrap_group()
-  Cursor(terms, place(terms[0]), 0)
+  Cursor(terms, place(terms[0]), in_value, 0)
 
 // A cursor for the single group inside a bracketed term.
-fun inner_cursor(t :: Syntax, groups :: List) :: Cursor:
+fun inner_cursor(t :: Syntax, groups :: List, ~in_value: in_value = #false) :: Cursor:
   match groups
-  | []: Cursor([], shift(place(t), 1), 0)
-  | [group]: cursor(group)
+  | []: Cursor([], shift(place(t), 1), in_value, 0)
+  | [group]: cursor(group, ~in_value: in_value)
   | [_, extra, _, ...]: unexpected(extra.unwrap_group()[0])
 
 // ------------------------------------------------------- common errors
@@ -185,15 +191,23 @@ fun expect_name(c :: Cursor) :: Syntax:
 // `stx` is the whole file, or #false if it is empty.
 fun parse_program(stx) :: Program:
   let groups = if stx | (stx :: Syntax).unwrap_sequence() | []
-  let contracts:
-    for values(done :: List = []) (g: groups):
-      let c = parse_declaration(g)
-      let first = done.find(fun (d :: Contract): d.name == c.name && d.version == c.version)
-      when first
-      | fail(c.src.at, "duplicate contract `" +& c.name +& "` v" +& c.version
-                         +& first_at(first.src.at))
-      done.add(c)
-  Program(contracts)
+  let values(contracts, migrations):
+    for values(contracts :: List = [], migrations :: List = []) (g: groups):
+      if cursor(g).at_word("migrate")
+      | let m = parse_migration(g)
+        let first = migrations.find(fun (d :: Migration):
+                                      d.name == m.name && d.old == m.old && d.new == m.new)
+        when first
+        | fail(m.src.at, "duplicate migration `" +& m.name +& "` v" +& m.old +& " -> v" +& m.new
+                           +& first_at(first.src.at))
+        values(contracts, migrations.add(m))
+      | let c = parse_declaration(g)
+        let first = contracts.find(fun (d :: Contract): d.name == c.name && d.version == c.version)
+        when first
+        | fail(c.src.at, "duplicate contract `" +& c.name +& "` v" +& c.version
+                           +& first_at(first.src.at))
+        values(contracts.add(c), migrations)
+  Program(contracts, migrations)
 
 fun first_at(at :: Place) :: String:
   " (first at " +& at.line +& ":" +& at.col +& ")"
@@ -202,7 +216,7 @@ fun parse_declaration(g :: Syntax) :: Contract:
   let c = cursor(g)
   let is_closed = c.at_word("closed")
   match c.word()
-  | "migrate" || "connect":
+  | "connect":
       fail(c.start, "`" +& c.word() +& "` is not supported yet")
   | "closed":
       c.next()
@@ -251,6 +265,168 @@ fun parse_version(c :: Cursor) :: Int:
 fun only_digits(s :: String) :: Boolean:
   for values(ok = s != "") (ch: s):
     ok && Char"0" <= ch && ch <= Char"9"
+
+// ---------------------------------------------------------- migrations
+
+// `migrate Order v1 -> v2`, alone or with a block of assignments and
+// `remove {...}`.
+fun parse_migration(g :: Syntax) :: Migration:
+  let c = cursor(g)
+  c.next()
+  let name = expect_name(c)
+  let old = parse_version(c)
+  expect_word(c, "->")
+  let new_at = c.peek() && place(c.peek())
+  let new = parse_version(c)
+  when new <= old | fail(new_at, "a migration must go to a higher version")
+  let lines = if c.peek() | expect_groups(c, #'block, ":") | []
+  check_end(c)
+
+  let values(assignments, removals):
+    for values(assignments :: List = [], removals :: List = []) (line: lines, i: 0..):
+      check_not_continued(line)
+      // Before this line, so that an `IF` whose `ELSE` is on the next line is
+      // not reported as having none.
+      when i + 1 < lines.length() | check_not_continued(lines[i + 1])
+      if is_removal(line)
+      | values(assignments, parse_removals(line, removals))
+      | let a = parse_assignment(line)
+        let names = (a.target :: Path).names
+        let first = assignments.find(fun (d :: Assignment): (d.target :: Path).names == names)
+        when first
+        | fail(a.target.src.at, "duplicate assignment to `" +& a.target.src.text +& "`"
+                                  +& first_at(first.target.src.at))
+        values(assignments.add(a), removals)
+  for (r :: Removal: removals):
+    when (for any (a :: Assignment: assignments):
+            (a.target :: Path).names == (r.field :: Path).names)
+    | fail(r.field.src.at, "`" +& r.field.src.text +& "` is both assigned and removed")
+  Migration(Src(c.start, word(name)), word(name), place(name), old, new, assignments, removals)
+
+// `remove` can also be the name of a field: `remove = 5`.
+fun is_removal(line :: Syntax) :: Boolean:
+  let c = cursor(line)
+  c.at_word("remove") && (c.terms.length() == 1 || !["=", ".", "=="].contains(word(c.terms[1])))
+
+// `remove {a, b}`; `done` has the fields of earlier `remove` lines.
+fun parse_removals(line :: Syntax, done :: List) :: List:
+  let c = cursor(line)
+  c.next()
+  let groups = groups_in(c.peek(), #'braces)
+  unless groups
+  | fail(if c.peek() | place(c.peek()) | c.here_after(),
+         "fields to remove go in braces: `remove {…}`")
+  when groups == [] | fail(c.start, "`remove` has no fields")
+  c.next()
+  check_end(c)
+  for values(done = done) (g: groups):
+    let gc = cursor(g)
+    let field = expect_path(gc)
+    check_end(gc)
+    let first = done.find(fun (r :: Removal): (r.field :: Path).names == field.names)
+    when first
+    | fail(field.src.at, "`" +& field.src.text +& "` is removed twice"
+                           +& first_at(first.field.src.at))
+    done.add(Removal(field))
+
+// A line cannot start in the middle of a value.
+fun check_not_continued(line :: Syntax):
+  let c = cursor(line)
+  when ["AND", "OR", "THEN", "ELSE"].contains(c.word())
+  | fail(c.start, "unexpected `" +& c.word() +& "`; to continue a value, "
+                    +& "end the previous line with `\\`")
+
+// `field = value`
+fun parse_assignment(line :: Syntax) :: Assignment:
+  let c = cursor(line, ~in_value: #true)
+  let target = expect_path(c)
+  let t = c.peek()
+  cond
+  | c.at_word("="): c.next()
+  | c.at_word("==") || groups_in(t, #'block):
+      fail(place(t), "unexpected `" +& shown(t) +& "`; use `=` to assign")
+  | ~else: missing(c, "`=`")
+  let value = parse_value(c)
+  check_end(c)
+  Assignment(target, value)
+
+fun parse_value(c :: Cursor) :: Expr:
+  let from = c.i
+  let t = c.peek()
+  match c.word()
+  | "IF":
+      c.next()
+      let cond = parse_or(c)
+      expect_word(c, "THEN")
+      let yes = parse_value(c)
+      unless c.at_word("ELSE")
+      | missing(c, "`ELSE`; in a migration, `IF` needs a value for both cases")
+      c.next()
+      let no = parse_value(c)
+      Choose(c.src(from), cond, yes, no)
+  | "null":
+      c.next()
+      Null(c.src(from))
+  | "MAP":
+      c.next()
+      let inner = inner_brackets(c)
+      let name = expect_name(inner)
+      expect_word(inner, "IN")
+      let list = expect_path(inner)
+      let body = parse_only_value(expect_groups(inner, #'block, ":"))
+      check_end(inner)
+      MapList(c.src(from), word(name), place(name), list, body)
+  | ~else:
+      let braces = groups_in(t, #'braces)
+      let brackets = groups_in(t, #'brackets)
+      let parens = groups_in(t, #'parens)
+      cond
+      | braces:
+          c.next()
+          MakeObject(c.src(from), parse_members(braces))
+      | brackets:
+          c.next()
+          let items = brackets.map(fun (g): parse_only_value([g]))
+          MakeList(c.src(from), items)
+      | parens && starts_value(parens):
+          c.next()
+          parse_only_value(parens)
+      | ~else: parse_constraint(c)
+
+// The value in the only group of a bracketed term or block.
+fun parse_only_value(groups :: List) :: Expr:
+  match groups
+  | [g]:
+      let c = cursor(g, ~in_value: #true)
+      let v = parse_value(c)
+      check_end(c)
+      v
+  | [_, extra, _, ...]: unexpected(extra.unwrap_group()[0])
+
+// Whether `( ... )` holds a value that is not an expression, so that it must
+// be the whole value.
+fun starts_value(groups :: List) :: Boolean:
+  match groups
+  | [g]:
+      let terms = g.unwrap_group()
+      let has_else = (for any (t: terms): word(t) == "ELSE")
+      match word(terms[0])
+      | "IF": has_else
+      | "null" || "MAP": #true
+      | ~else: groups_in(terms[0], #'braces) != #false || groups_in(terms[0], #'brackets) != #false
+  | ~else: #false
+
+// The members of `{name: value, ...}`.
+fun parse_members(groups :: List) :: List:
+  for values(done :: List = []) (g: groups):
+    let c = cursor(g)
+    let name = expect_name(c)
+    let value = parse_only_value(expect_groups(c, #'block, ":"))
+    check_end(c)
+    let first = done.find(fun (m :: Member): m.name == word(name))
+    when first
+    | fail(place(name), "duplicate field `" +& word(name) +& "`" +& first_at(first.at))
+    done.add(Member(word(name), place(name), value))
 
 // ------------------------------------------------------ fields and types
 
@@ -599,8 +775,9 @@ fun parse_primary(c :: Cursor) :: Expr:
   | ~else:
       cond
       | inside:
-          let inner = inner_cursor(c.next(), inside)
+          let inner = inner_cursor(c.next(), inside, ~in_value: c.in_value)
           let e = parse_constraint(inner)
+          when inner.in_value && e is_a If && inner.at_word("ELSE") | not_whole(inner.start)
           check_end(inner)
           e
       | groups_in(t, #'block): missing(c, "an expression")
@@ -644,6 +821,7 @@ fun parse_word(c :: Cursor, t :: Syntax, from :: Int) :: Expr:
           check_end(pc)
           p
       ExactlyOne(c.src(from), paths)
+  | "IF" when c.in_value: not_whole(place(t))
   | "IF" || "FOR" || "NOT" || "null" || "NULL": unexpected(t)
   | w:
       let names_something = is_identifier(t) && !keywords.contains(w)
@@ -651,6 +829,10 @@ fun parse_word(c :: Cursor, t :: Syntax, from :: Int) :: Expr:
       | names_something: expect_path(c)
       | from == 0: unexpected(t)
       | ~else: missing(c, "an expression")
+
+// An `IF ... ELSE ...` inside arithmetic or a comparison.
+fun not_whole(at :: Place):
+  fail(at, "unexpected `IF`; it must be the whole value")
 
 // The cursor inside the `(...)` that must come next.
 fun inner_brackets(c :: Cursor) :: Cursor:

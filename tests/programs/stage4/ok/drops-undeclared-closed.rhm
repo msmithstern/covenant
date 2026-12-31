@@ -1,0 +1,12 @@
+#lang covenant
+contract T v1:
+  fields:
+    n: int
+
+
+closed contract T v2:
+  fields:
+    n: int
+
+
+migrate T v1 -> v2

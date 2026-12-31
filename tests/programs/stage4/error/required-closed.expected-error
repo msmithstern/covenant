@@ -1,0 +1,1 @@
+required-closed.rhm:7:1: `T` v2 rejects some valid v1 payloads, so a migration is required: `x` is not declared in v2, which is closed

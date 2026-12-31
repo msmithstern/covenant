@@ -1,0 +1,14 @@
+#lang covenant
+migrate T v1 -> v2:
+  n = m
+  remove {m}
+contract T v2:
+  fields:
+    n: int
+  rules:
+    n > 0
+contract T v1:
+  fields:
+    m: int
+  rules:
+    m > 1

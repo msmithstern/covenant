@@ -1,0 +1,12 @@
+#lang covenant
+closed contract T v1:
+  fields:
+    n: int
+closed contract T v3:
+  fields:
+    n: int
+  rules:
+    n > 0
+closed contract T v2:
+  fields:
+    n: int

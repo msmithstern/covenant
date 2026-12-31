@@ -1,0 +1,18 @@
+#lang covenant
+contract T v1:
+  fields:
+    n: int
+    x: int
+    card:
+      object:
+        a: int
+    raw: object
+closed contract T v2:
+  fields:
+    n: int
+    card:
+      object:
+        a: int
+    raw: object
+migrate T v1 -> v2:
+  remove {x}

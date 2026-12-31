@@ -1,0 +1,1 @@
+remove-nested.rhm:13:11: `card.brand` cannot be removed on its own; rebuild the whole object without it: `card = {…}`

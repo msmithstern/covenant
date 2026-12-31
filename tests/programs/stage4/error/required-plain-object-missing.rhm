@@ -1,0 +1,11 @@
+#lang covenant
+contract T v1:
+  fields:
+    card: object
+
+
+contract T v2:
+  fields:
+    card:
+      object:
+        brand: string

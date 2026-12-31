@@ -1,0 +1,1 @@
+required-type.rhm:7:1: `T` v2 rejects some valid v1 payloads, so a migration is required: `n` is int in v1, but string in v2

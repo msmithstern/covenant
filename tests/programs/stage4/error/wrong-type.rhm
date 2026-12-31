@@ -1,0 +1,13 @@
+#lang covenant
+contract T v1:
+  fields:
+    s: string
+
+
+contract T v2:
+  fields:
+    n: int
+    optional s: string
+
+migrate T v1 -> v2:
+  n = s

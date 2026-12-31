@@ -1,0 +1,1 @@
+wrong-type.rhm:13:7: `s` is string, but `n` in v2 is int

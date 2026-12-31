@@ -1,0 +1,13 @@
+#lang covenant
+contract T v1:
+  fields:
+    a: int
+
+
+contract T v2:
+  fields:
+    xs: list(int)
+  rules:
+    FOR EACH x IN xs: x > 0
+migrate T v1 -> v2:
+  xs = [1, a]

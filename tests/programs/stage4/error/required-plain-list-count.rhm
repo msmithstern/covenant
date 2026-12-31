@@ -1,0 +1,9 @@
+#lang covenant
+contract T v1:
+  fields:
+    tags: list
+  rules:
+    COUNT(tags) == 7
+contract T v2:
+  fields:
+    tags: list(string)

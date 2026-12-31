@@ -1,0 +1,1 @@
+object-into-int.rhm:13:7: `{a: 1}` is object, but `n` in v2 is int

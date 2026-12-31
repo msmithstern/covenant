@@ -1,0 +1,1 @@
+warning: undecided-migration-rule.rhm:12:1: could not decide whether the migration can break rule `n > 5` (11:5)

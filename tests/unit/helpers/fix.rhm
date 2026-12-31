@@ -25,8 +25,27 @@
 // Whether the payload shows that such an answer is wrong.
 //
 //   regex_agrees(regex, texts, matches)
+//
+// For tests/unit/z3-versions-test.rkt, about a program with v1, v2 and a
+// migration:
+//
+//   versions_agreement(program, payload, bound)
+//
+// Compares each rewritten rule of v2, and what v2 requires of its fields,
+// with what the real validator says about the migrated payload. The results
+// are those of `agreement`.
+//
+//   passes(program, bound)   whether the migration is proven not to break v2,
+//                            or without one, whether v2 accepts every v1 payload
+//   refused(program, payload)
+//
+// What the validator says when a valid v1 payload is migrated, if there is a
+// migration, and then refused; #false if v1 refuses it or v2 accepts it.
 
 import:
+  lib("covenant/rewrite.rhm") open
+  lib("covenant/versions.rhm") open
+  lib("covenant/migrate.rhm") open
   lib("covenant/core.rhm") open
   lib("covenant/encode.rhm") open
   lib("covenant/check.rhm") open
@@ -41,25 +60,60 @@ export:
   contradicts
   claim_text
   regex_agrees
+  versions_agreement passes refused
 
 fun agreement(c :: Contract, payload, bound :: Int) :: PairList:
   let results:
     for List (r :: Rule: c.rules):
-      let fails = rule_fails(r, c, payload)
-      let q = encode(c.fields, [r], #false, bound)
-      let opposite = encode(c.fields, [Rule(r.src, r.name, Not(r.body.src, r.body))], #false, bound)
-      let [same, other] = if fails | [opposite, q] | [q, opposite]
-      fun possible(q :: Query) :: Boolean:
-        let answer = covenant_z3_run(q.text +& fixed(q.payload, payload), "", 10)
-        match answer
-        | "sat": #true
-        | "unsat": #false
-        | ~else: error("Z3 said " +& answer)
-      cond
-      | !possible(same): (if fails | "fails: " | "holds: ") +& r.body.src.text
-      | possible(other): "allowed"
-      | ~else: "agree"
+      compare(c, r, rule_fails(r, c, payload), payload, bound)
   PairList[& results]
+
+// What Z3 says about the rule `r` for this payload, compared with `fails`.
+fun compare(c :: Contract, r :: Rule, fails :: Boolean, payload, bound :: Int) :: String:
+  let q = encode(c.fields, [r], #false, bound)
+  let opposite = encode(c.fields, [Rule(r.src, r.name, Not(r.body.src, r.body))], #false, bound)
+  let [same, other] = if fails | [opposite, q] | [q, opposite]
+  fun possible(q :: Query) :: Boolean:
+    let answer = covenant_z3_run(q.text +& fixed(q.payload, payload), "", 10)
+    match answer
+    | "sat": #true
+    | "unsat": #false
+    | ~else: error("Z3 said " +& answer)
+  cond
+  | !possible(same): (if fails | "fails: " | "holds: ") +& r.body.src.text
+  | possible(other): "allowed"
+  | ~else: "agree"
+
+fun migrated(p :: Program, payload):
+  json.json_read_string(json_text(run_migration(p, p.migrations[0], payload)), "migrated")
+
+fun versions_agreement(p :: Program, payload, bound :: Int) :: PairList:
+  let [old, new] = p.contracts
+  let fields = new_fields(old, new, p.migrations[0])
+  let result = migrated(p, payload)
+  let all_ok:
+    for values(all :: Expr = Bool(new.src, #true)) (d :: Demand: demands(old, new, fields, #false)):
+      And(new.src, all, d.ok, #false)
+  let wrong_fields = check_payload(new, result) != []
+  let about_fields = compare(old, Rule(new.src, "fields", all_ok), wrong_fields, payload, bound)
+  // The rules run only if the fields are fine.
+  let about_rules:
+    if wrong_fields
+    | []
+    | for List (r :: Rule: new.rules):
+        compare(old, rewrite_rule(r, fields), rule_fails(r, new, result), payload, bound)
+  PairList[about_fields, & about_rules]
+
+fun passes(p :: Program, bound :: Int) :: Boolean:
+  let [old, new] = p.contracts
+  found_nothing(investigate(old, new, p.migrations != [] && p.migrations[0], bound))
+
+fun refused(p :: Program, payload):
+  let [old, new] = p.contracts
+  if validate(old, payload) == []
+  | let problems = validate(new, if p.migrations == [] | payload | migrated(p, payload))
+    problems != [] && (problems[0] :: Problem).message
+  | #false
 
 // Assertions that every variable has its value in the payload.
 fun fixed(slots :: Map, object) :: String:

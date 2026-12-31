@@ -1,6 +1,6 @@
 #lang rhombus
 
-// The type checker for rules.
+// The type checker for rules and migrations.
 //
 //   check_program(program)   raises the first error it finds, if any
 //
@@ -56,6 +56,11 @@
 // The parser has already turned `IS NOT NULL` into `NOT (... IS NULL)` and
 // `IS PRESENT` into `NOT (... IS MISSING)`, so there is one form of each
 // guard to recognize, however the user wrote it.
+//
+// Migrations are checked at the end of this file. Inside expressions the same
+// guards are needed. A field that is assigned as it is needs none: whether it
+// can be null or missing when v2 does not allow that depends on v1's rules,
+// so that question goes to Z3 (versions.rhm).
 // ---------------------------------------------------------------------
 
 import:
@@ -64,6 +69,8 @@ import:
 
 export:
   check_program
+  find_contract
+  without_null
 
 fun fail(at :: Place, message :: String):
   static_error_at(at.source, at.line, at.col, message)
@@ -96,6 +103,8 @@ fun check_program(p :: Program):
       let env = Env(c.fields, {}, Set(), {})
       check_names(r.body, env)
       check_bool(r.body, env, #false)
+  for (m: p.migrations):
+    check_migration(m, p.contracts)
 
 // ------------------------------------------------------- finding fields
 
@@ -157,11 +166,15 @@ fun check_names(e :: Expr, env :: Env):
   | Matches(_, p, _, _): check_names(p, env)
   | ExactlyOne(_, paths): check_all_names(paths, env)
   | Count(_, l): check_names(l, env)
+  | MakeObject(_, members): check_all_names(members.map(fun (m :: Member): m.value), env)
+  | MakeList(_, items): check_all_names(items, env)
+  | MapList(_, name, at, l, body): check_names(body, bind_element(name, at, l, "MAP", env))
+  | Choose(_, c, a, b): check_all_names([c, a, b], env)
   | ForEach(_, name, at, l, body):
       check_names(body, bind_element(name, at, l, "FOR EACH", env))
   | Sum(_, name, at, l, c, body):
       check_all_names([c, body], bind_element(name, at, l, "SUM", env))
-  | ~else: #void   // literals
+  | ~else: #void   // literals and null
 
 fun check_all_names(es :: List, env :: Env):
   for (e: es): check_names(e, env)
@@ -371,3 +384,211 @@ fun check_enum_value(literal :: Expr, t :: Type, other :: Expr):
   | [Str(_, s), TEnum(choices)] when !choices.contains(s):
       fail(literal.src.at, quoted(literal) +& " is not a value of " +& quoted(other))
   | ~else: #void
+
+// ---------------------------------------------------------- migrations
+
+fun find_contract(contracts :: List, name :: String, version :: Int) :: maybe(Contract):
+  contracts.find(fun (c :: Contract): c.name == name && c.version == version)
+
+fun without_null(t :: Type) :: Type:
+  match t
+  | TNullable(inner): inner
+  | ~else: t
+
+// Where a value goes: a field of v2, or something inside one.
+//   type      its type in v2
+//   shown     how messages call it, such as "card.brand" or "shipments[0]"
+//   contract  v2
+//   old       the version migrated from (1 for v1)
+class Target(type :: Type, shown :: String, contract :: Contract, old :: Int):
+  method member(f :: Field) :: Target:
+    Target(f.type, shown +& "." +& f.name, contract, old)
+  method element(type :: Type, index) :: Target:
+    Target(type, shown +& "[" +& index +& "]", contract, old)
+
+fun versioned(c :: Contract) :: String:
+  "`" +& c.name +& "` v" +& c.version
+
+// Names first, then types, like the rules. Then the fields that are copied
+// because the migration does not mention them.
+fun check_migration(m :: Migration, contracts :: List):
+  fun contract(version :: Int) :: Contract:
+    find_contract(contracts, m.name, version)
+      || fail(m.name_at, "there is no contract `" +& m.name +& "` v" +& version)
+  let old = contract(m.old)
+  let new = contract(m.new)
+  let env = Env(old.fields, {}, Set(), {})
+  for (a :: Assignment: m.assignments):
+    check_target(a.target, new, "assigned", "")
+    check_names(a.value, env)
+  for (r :: Removal: m.removals):
+    check_target(r.field, old, "removed", " without it")
+  for (a :: Assignment: m.assignments):
+    let field = find_field(new.fields, a.target.names[0])
+    check_value(a.value, Target(field.type, field.name, new, m.old), env)
+
+  let assigned = m.assignments.map(fun (a :: Assignment): a.target.names[0])
+  let removed = m.removals.map(fun (r :: Removal): r.field.names[0])
+  for (f :: Field: old.fields):
+    let to = find_field(new.fields, f.name)
+    let is_copied = !assigned.contains(f.name) && !removed.contains(f.name)
+    cond
+    | !to && new.is_closed && !removed.contains(f.name):
+        fail(m.src.at, "`" +& f.name +& "` must be removed: " +& versioned(new)
+                         +& " is closed and does not declare it")
+    | to && is_copied:
+        check_copy(f.type, f.name, Target(to.type, to.name, new, m.old), m.src.at, #true)
+    | ~else: #void
+
+// A field to assign (of v2) or to remove (of v1) must be a declared one, and
+// not a field inside another.
+fun check_target(p :: Path, c :: Contract, done :: String, without :: String):
+  let field = find_field(c.fields, p.names[0])
+  unless field
+  | fail(p.places[0], versioned(c) +& " has no field `" +& p.names[0] +& "`")
+  when p.names.length() > 1
+  | fun rebuild(what :: String, value :: String):
+      fail(p.src.at, quoted(p) +& " cannot be " +& done +& " on its own; rebuild the whole "
+                       +& what +& without +& ": `" +& field.name +& " = " +& value +& "`")
+    match without_null(field.type)
+    | _ :: TObject: rebuild("object", "{…}")
+    | _ :: TList: rebuild("list", "MAP(…)")
+    | other:
+        fail(p.places[1], "unknown field `" +& p.names[1] +& "`: `" +& field.name +& "` is "
+                            +& type_name(other) +& ", not object")
+
+// Checks the value `v`, which is assigned to `to`.
+fun check_value(v :: Expr, to :: Target, env :: Env):
+  fun wrong(what :: String): fail(v.src.at, mismatch(v.src.text, what, to))
+  match v
+  | Null(_): #void
+  | Choose(_, c, yes, no):
+      check_bool(c, env, "IF")
+      check_value(yes, to, env.assume(facts_from(c)))
+      check_value(no, to, env)
+  | MakeObject(_, members):
+      match without_null(to.type)
+      | TObject(fields):
+          for (m :: Member: members):
+            let f = fields && find_field(fields, m.name)
+            cond
+            | f: check_value(m.value, to.member(f), env)
+            | fields: fail(m.at, "`" +& to.shown +& "` in v" +& to.contract.version
+                                   +& " has no field `" +& m.name +& "`")
+            | ~else: check_undescribed(m.value, env)
+      | ~else: wrong("object")
+  | MakeList(_, items):
+      match without_null(to.type)
+      | TList(element):
+          for (item: items, i: 0..):
+            check_element(item, element, i, to, env)
+      | ~else: wrong("list")
+  | MapList(_, name, at, l, body):
+      check_usable(l, env)
+      let inside = bind_element(name, at, l, "MAP", env)
+      match without_null(to.type)
+      | TList(element): check_element(body, element, "", to, inside)
+      | ~else: wrong("list")
+  | p :: Path:
+      check_copy(check_reachable(p, env).type, p.src.text, to, p.src.at, #false)
+  | ~else:
+      let t = type_of(v, env)
+      check_copy(t, v.src.text, to, v.src.at, #false)
+      when v is_a Str
+      | match without_null(to.type)
+        | TEnum(choices) when !choices.contains((v :: Str).value):
+            fail(v.src.at, quoted(v) +& " is not a value of `" +& to.shown +& "`")
+        | ~else: #void
+
+// A list has no missing elements, so a field that may be missing needs a
+// guard here. `element` is #false for a plain list.
+fun check_element(v :: Expr, element :: maybe(Type), index, to :: Target, env :: Env):
+  check_not_missing(v, env)
+  if element
+  | check_value(v, to.element(element, index), env)
+  | check_undescribed(v, env)
+
+fun check_not_missing(v :: Expr, env :: Env):
+  match v
+  | p :: Path: check_present(p, check_reachable(p, env), env)
+  | Choose(_, c, yes, no):
+      check_not_missing(yes, env.assume(facts_from(c)))
+      check_not_missing(no, env)
+  | ~else: #void
+
+// A value inside a plain `object` or `list` of v2, where any type is fine.
+fun check_undescribed(v :: Expr, env :: Env):
+  match v
+  | Null(_): #void
+  | Choose(_, c, yes, no):
+      check_bool(c, env, "IF")
+      check_undescribed(yes, env.assume(facts_from(c)))
+      check_undescribed(no, env)
+  | MakeObject(_, members):
+      for (m :: Member: members): check_undescribed(m.value, env)
+  | MakeList(_, items):
+      for (item: items):
+        check_not_missing(item, env)
+        check_undescribed(item, env)
+  | MapList(_, name, at, l, body):
+      check_usable(l, env)
+      let inside = bind_element(name, at, l, "MAP", env)
+      check_not_missing(body, inside)
+      check_undescribed(body, inside)
+  | p :: Path: check_reachable(p, env)
+  | ~else: type_of(v, env)
+
+fun mismatch(text :: String, what :: String, to :: Target) :: String:
+  ("`" +& text +& "` is " +& what +& ", but `" +& to.shown +& "` in v" +& to.contract.version
+     +& " is " +& type_name(without_null(to.type)))
+
+// Whether a value of the type `from`, called `name`, fits `to`. Errors are at
+// `at`. `is_kept`: the migration does not mention the field.
+fun check_copy(from :: Type, name :: String, to :: Target, at :: Place, is_kept :: Boolean):
+  let old = without_null(from)
+  let new = without_null(to.type)
+  let closed_v2 = to.contract.is_closed
+  match [old, new]
+  | [TObject(#false), TObject(fields)] when fields:
+      fail(at, "`" +& name +& "` is copied from v" +& to.old +& ", which does not declare its fields, but v"
+                 +& to.contract.version +& " does")
+  | [TList(#false), TList(element)] when element:
+      fail(at, "`" +& name +& "` is copied from v" +& to.old +& ", which does not declare the type of its elements, but v"
+                 +& to.contract.version +& " does")
+  | [TObject(ours), TObject(theirs)] when ours && theirs:
+      for (f :: Field: ours):
+        let same = find_field(theirs, f.name)
+        cond
+        | same: check_copy(f.type, name +& "." +& f.name, to.member(same), at, is_kept)
+        | closed_v2: must_be_left_out(name +& "." +& f.name, to, at)
+        | ~else: #void
+  | [TList(ours), TList(theirs)] when ours && theirs:
+      check_copy(ours, name +& "[]", to.element(theirs, ""), at, is_kept)
+  | ~else:
+      unless fits(old, new)
+      | fail(at, if is_kept
+                 | "`" +& name +& "` is copied from v" +& to.old +& ", where it is " +& type_name(old)
+                     +& ", but in v" +& to.contract.version +& " it is " +& type_name(new)
+                 | mismatch(name, type_name(old), to))
+
+// Types without fields or elements to compare.
+fun fits(old :: Type, new :: Type) :: Boolean:
+  match [old, new]
+  | [_ :: TObject, _ :: TObject]: #true
+  | [_ :: TList, _ :: TList]: #true
+  | [_ :: TInt, _ :: TDecimal]: #true
+  | [_ :: TDecimal, _ :: TDecimal]: #true
+  | [_ :: TInt, _ :: TInt]: #true
+  | ~else: (is_text(old) && is_text(new)) || (comparable(old, new) && !is_number(old))
+
+// `to` lies inside the assigned field, the first name of `to.shown`.
+fun must_be_left_out(name :: String, to :: Target, at :: Place):
+  let top = to.shown.split("[")[0].split(".")[0]
+  let field = find_field(to.contract.fields, top)
+  let [what, value]:
+    match without_null(field.type)
+    | _ :: TList: ["list", "MAP(…)"]
+    | ~else: ["object", "{…}"]
+  fail(at, "`" +& name +& "` must be left out: " +& versioned(to.contract)
+             +& " is closed and does not declare it; rebuild the whole " +& what +& ": `"
+             +& top +& " = " +& value +& "`")

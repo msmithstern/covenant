@@ -86,11 +86,12 @@
           (fail type-col
                 (layout_message (cadddr m) (and (caddr m) #t) (list-ref m 4)
                                 (string=? (list-ref m 5) "?"))))]
-    ;; a rule continued on the next line without `\`
+    ;; a rule, or a value in a migration, continued on the next line without `\`
     [(and (string-prefix? message "wrong indentation")
-          (regexp-match #px"^(AND|OR|THEN)\\b" after))
+          (regexp-match #px"^(AND|OR|THEN|ELSE)\\b" after))
      => (lambda (m)
-          (fail col (string-append "unexpected `" (cadr m) "`; to continue a rule, "
+          (define what (if (in-migration? (substring text 0 at)) "value" "rule"))
+          (fail col (string-append "unexpected `" (cadr m) "`; to continue a " what ", "
                                    "end the previous line with `\\`")))]
     ;; "\d": a backslash that should be doubled
     [(and (string=? message "read error") (unknown-escape after))
@@ -98,6 +99,12 @@
           (fail col (string-append "unknown escape `" escape "` in a string; write `\\"
                                    escape "`")))]
     [else (fail col message)]))
+
+;; Whether the text ends inside a `migrate` declaration: whether that is the
+;; last line that is not indented.
+(define (in-migration? text)
+  (define starts (regexp-match* #px"(?m:^[^\\s/].*$)" text))
+  (and (pair? starts) (regexp-match? #px"^migrate\\b" (car (reverse starts)))))
 
 (define (last-line text)
   (cadr (regexp-match #rx"([^\r\n]*)$" text)))

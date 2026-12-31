@@ -1,0 +1,11 @@
+#lang covenant
+contract T v1:
+  fields:
+    items:
+      list:
+        note: string?
+contract T v2:
+  fields:
+    items:
+      list:
+        note: string

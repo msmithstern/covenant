@@ -1,0 +1,1 @@
+plain-list.rhm:12:1: `tags` is copied from v1, which does not declare the type of its elements, but v2 does

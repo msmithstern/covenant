@@ -63,6 +63,12 @@ export:
   check_payload
   rule_fails
   decimal_text
+  string_text
+  // for running migrations (migrate.rhm)
+  Scope Found
+  find holds value_of list_elements
+  is_object is_list is_string is_null
+  members elements text_of key_of member_value
 
 // Something wrong with the payload, at a line and column of it.
 class Problem(line :: Int, col :: Int, message :: String)
@@ -156,6 +162,22 @@ fun decimal_text(n) :: String:
     let padded = String.make(math.max(0, count + 1 - digits.length()), Char"0") +& digits
     let point = padded.length() - count
     sign +& padded.substring(0, point) +& "." +& padded.substring(point, padded.length())
+
+// A string as JSON, with its quotes.
+fun string_text(s :: String) :: String:
+  let written:
+    for List (c: s):
+      cond
+      | c == Char"\"": "\\\""
+      | c == Char"\\": "\\\\"
+      | c.to_int() < 0x20: control_text(c.to_int())
+      | ~else: to_string(c)
+  "\"" +& String.append(& written) +& "\""
+
+// A control character as \u00XX.
+fun control_text(n :: Int) :: String:
+  let hex = "0123456789abcdef"
+  "\\u00" +& hex[n div 16] +& hex[n mod 16]
 
 // `path` extended by a key: "card" and "last4" give "card.last4". A key that
 // is not a plain name is shown as written: card["content-type"].

@@ -1,0 +1,11 @@
+#lang covenant
+// The two sums differ, also after the fifth element: six elements of 10 break
+// the last rule. A field called `each` must not be mixed up with an element.
+contract T v1:
+  fields:
+    each: int
+    xs: list(int)
+  rules:
+    FOR EACH x IN xs: x <= 10
+    each == 0
+    SUM(x IN xs: x) - SUM(x IN xs: each) <= 50

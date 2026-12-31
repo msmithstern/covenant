@@ -1,0 +1,9 @@
+#lang covenant
+contract T v1:
+  fields:
+    m: int?
+  rules:
+    m IS NOT NULL
+contract T v2:
+  fields:
+    m: int

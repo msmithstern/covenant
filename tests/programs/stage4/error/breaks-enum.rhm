@@ -1,0 +1,12 @@
+#lang covenant
+contract T v1:
+  fields:
+    e: string
+
+
+contract T v2:
+  fields:
+    e: enum {"a", "b"}
+
+
+migrate T v1 -> v2

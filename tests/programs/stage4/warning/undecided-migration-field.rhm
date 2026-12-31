@@ -1,0 +1,13 @@
+#lang covenant
+contract T v1:
+  fields:
+    optional o: int?
+  rules:
+    o IS PRESENT AND o IS NOT NULL
+contract T v2:
+  fields:
+    m: int
+
+
+migrate T v1 -> v2:
+  m = o

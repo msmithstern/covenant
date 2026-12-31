@@ -1,0 +1,9 @@
+#lang covenant
+contract T v1:
+  fields:
+    xs: list(int)
+  rules:
+    COUNT(xs) == 0
+contract T v2:
+  fields:
+    xs: list(string)

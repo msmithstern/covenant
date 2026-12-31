@@ -83,6 +83,8 @@ export:
   check_rules
   // for the tests
   ask Possible Impossible Undecided looped_lists
+  // for the version checks (versions.rhm)
+  CannotRunZ3 list_bound internal_error name_of listed checked
 
 class Possible(payload)
 class Impossible()
@@ -94,16 +96,14 @@ def seconds_per_question = 10
 // Whether Z3 gives up can depend on its random seed. A timeout is final.
 def other_seeds = [1, 2, 3]
 
-// Thrown (and caught in `check_rules`) when Z3 may not be run here: in
+// Thrown (and caught in versions.rhm) when Z3 may not be run here: in
 // DrRacket's background check. The checks run again when compiling.
 class CannotRunZ3()
 
 fun check_rules(p :: Program):
   let bound = list_bound()
-  try:
-    for (c: p.contracts):
-      check_contract(c, bound)
-    ~catch _ :: CannotRunZ3: #void
+  for (c: p.contracts):
+    check_contract(c, bound)
 
 // The bound N, from the environment variable or 5.
 fun list_bound() :: Int:
@@ -127,6 +127,7 @@ fun ask(check :: String, c :: Contract, assumed :: List, goal, bound :: Int):
   let goal_is_high:
     match goal
     | RuleFails(r): is_high(r)
+    | Breaks(r, given, _): is_high(r) || (for any (g: given): uses_high_characters(g))
     | ~else: #false
   if goal_is_high || (for any (f :: Field: c.fields): enum_uses_high_characters(f.type))
   | Undecided(#false)
@@ -209,7 +210,10 @@ fun replay(text :: String, c :: Contract, assumed :: List, goal, left_out :: Boo
   | ~else: #void
   let broken = assumed.find(breaks)
   cond
-  | !broken: Possible(payload)
+  | !broken:
+      match goal
+      | Breaks(_, _, confirm): Possible(confirm(payload))
+      | ~else: Possible(payload)
   | left_out: #false
   | ~else: disagree("rule " +& name_of(broken) +& " fails")
 

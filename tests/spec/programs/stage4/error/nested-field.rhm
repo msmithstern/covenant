@@ -2,12 +2,14 @@
 contract Class v1:
   fields:
     student:
-      exam1: int
-      exam2: int
+      object:
+        exam1: int
+        exam2: int
 contract Class v2:
   fields:
     student:
-      exam1: int
-      exam2: int
+      object:
+        exam1: int
+        exam2: int
 migrate Class v1 -> v2:
   student.exam1 = student.exam1 + 5

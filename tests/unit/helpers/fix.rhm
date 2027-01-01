@@ -42,6 +42,11 @@
 // What the validator says when a valid v1 payload is migrated, if there is a
 // migration, and then refused; #false if v1 refuses it or v2 accepts it.
 
+//   replay_notices(program)
+//
+// For tests/unit/replay-test.rkt: gives the replay payloads that do not show
+// what Z3 claimed, and returns a Racket list of the claims it believed.
+
 import:
   lib("covenant/rewrite.rhm") open
   lib("covenant/versions.rhm") open
@@ -61,6 +66,7 @@ export:
   claim_text
   regex_agrees
   versions_agreement passes refused
+  replay_notices
 
 fun agreement(c :: Contract, payload, bound :: Int) :: PairList:
   let results:
@@ -92,7 +98,7 @@ fun versions_agreement(p :: Program, payload, bound :: Int) :: PairList:
   let fields = new_fields(old, new, p.migrations[0])
   let result = migrated(p, payload)
   let all_ok:
-    for values(all :: Expr = Bool(new.src, #true)) (d :: Demand: demands(old, new, fields, #false)):
+    for values(all :: Expr = Bool(new.src, #true)) (d :: Demand: demands(old, new, fields, #false, version_names(old, new))):
       And(new.src, all, d.ok, #false)
   let wrong_fields = check_payload(new, result) != []
   let about_fields = compare(old, Rule(new.src, "fields", all_ok), wrong_fields, payload, bound)
@@ -106,7 +112,8 @@ fun versions_agreement(p :: Program, payload, bound :: Int) :: PairList:
 
 fun passes(p :: Program, bound :: Int) :: Boolean:
   let [old, new] = p.contracts
-  found_nothing(investigate(old, new, p.migrations != [] && p.migrations[0], bound))
+  found_nothing(investigate(old, new, p.migrations != [] && p.migrations[0], bound,
+                            version_names(old, new)))
 
 fun refused(p :: Program, payload):
   let [old, new] = p.contracts
@@ -208,3 +215,24 @@ fun claim_text(claim :: Claim) :: String:
     | ~else: "all of them"
   ("impossible: " +& goal +& ", with "
      +& String.join(claim.assumed.map(fun (r :: Rule): "`" +& r.body.src.text +& "`"), ", "))
+
+// The program has a producer and a consumer, and the consumer has one rule.
+fun replay_notices(p :: Program, holds, not_valid, wrong_field) :: PairList:
+  let [old, new] = p.contracts
+  let names = version_names(old, new)
+  fun believed(what :: String, confirm) :: List:
+    try:
+      confirm()
+      [what]
+      ~catch e :: Exn.Fail:
+        if e.message.contains("internal error") | [] | ["another error: " +& e.message]
+  let [demand, & _] = demands(old, new, new_fields(old, new, #false), #true, names)
+  let rule = new.rules[0]
+  PairList[
+    & believed("a rule fails, but it holds", fun (): confirm_rule(rule, old, new, #false, holds)),
+    & believed("a rule fails, but a field is wrong",
+               fun (): confirm_rule(rule, old, new, #false, wrong_field)),
+    & believed("a field is wrong, but it is fine",
+               fun (): confirm_demand(demand, old, new, #false, holds)),
+    & believed("a field is wrong, but the producer rejects the payload",
+               fun (): confirm_demand(demand, old, new, #false, not_valid))]

@@ -1,0 +1,13 @@
+#lang covenant
+closed contract Order v1:
+  fields:
+    n: int
+
+
+closed contract Invoice v1:
+  fields:
+    n: int
+
+
+connect Order v1 -> Invoice v1
+connect Order v1 -> Invoice v1

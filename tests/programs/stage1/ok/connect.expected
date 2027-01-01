@@ -1,0 +1,5 @@
+(program
+ (contract Order 3 closed (fields (field n required int)) (rules))
+ (contract Invoice 1 open (fields (field n required int)) (rules))
+ (connect (Order 3) (Invoice 1))
+ (connect (Invoice 1) (Invoice 1)))

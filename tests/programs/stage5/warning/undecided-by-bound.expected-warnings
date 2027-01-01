@@ -1,0 +1,1 @@
+warning: undecided-by-bound.rhm:12:1: could not decide whether a valid `Order` v1 payload can break rule `SUM(x IN xs: x) >= 0` (11:5) (checked lists of up to 5 elements)

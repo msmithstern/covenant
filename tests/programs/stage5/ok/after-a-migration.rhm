@@ -1,0 +1,19 @@
+#lang covenant
+closed contract Order v1:
+  fields:
+    n: int
+  rules:
+    n > 0
+closed contract Order v2:
+  fields:
+    n: int
+    m: int
+  rules:
+    n > 0
+migrate Order v1 -> v2:
+  m = 1
+connect Order v2 -> Kept v1
+closed contract Kept v1:
+  fields:
+    n: int
+    m: int

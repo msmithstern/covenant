@@ -58,6 +58,7 @@ export:
   rewrite_rule
   demands
   Demand
+  Names version_names
   AddMember ReplaceElements DropZone
 
 // ------------------------------------------------ what a v2 field holds
@@ -341,11 +342,19 @@ class AddMember(route :: List, name :: String, type)   // a value that is not of
 class ReplaceElements(route :: List, type)             // the same, instead of each element
 class DropZone(route :: List, offset :: String)        // write a timestamp without a zone
 
+// How messages call the two contracts: "v1" and "v2" for versions, and
+// "`Order` v1" and "`Invoice` v1" for a connection.
+class Names(old :: String, new :: String)
+
+fun version_names(old :: Contract, new :: Contract) :: Names:
+  Names("v" +& old.version, "v" +& new.version)
+
 // `is_kept`: there is no migration, so v2 reads the v1 payload as it is.
-fun demands(old :: Contract, new :: Contract, fields :: Map, is_kept :: Boolean) :: List:
+fun demands(old :: Contract, new :: Contract, fields :: Map, is_kept :: Boolean,
+            names :: Names) :: List:
   let src = new.src
-  let v1 = "v" +& old.version
-  let v2 = "v" +& new.version
+  let v1 = names.old
+  let v2 = names.new
 
   fun problem(reason, shown, expected, ok, ~change: change = #false, ~is_open: is_open = #false):
     Demand("`" +& shown +& "` " +& reason, shown, expected, ok, change, is_open)
@@ -472,8 +481,10 @@ fun demands(old :: Contract, new :: Contract, fields :: Map, is_kept :: Boolean)
     declared ++ (if ours | not_in_v2(ours, theirs, fun (f :: Field): member(o, f.name), shown +& ".") | [])
 
   // An open v1 accepts any value for a field that only v2 declares.
+  // A closed v2 refuses every undeclared field, which has its own message
+  // (`of_undeclared` in versions.rhm).
   fun undeclared(route :: List, f :: Field, shown :: String) :: List:
-    if is_kept && !old.is_closed
+    if is_kept && !old.is_closed && !new.is_closed
     | [Demand("it also accepts an undeclared `" +& shown +& "` of any type, but " +& v2 +& " declares `"
                 +& shown +& "` as " +& type_name(without_null(f.type)),
               shown, " must be ", never(src), AddMember(route, f.name, f.type), #true)]

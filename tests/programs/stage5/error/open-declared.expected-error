@@ -1,0 +1,1 @@
+open-declared.rhm:12:1: `Order` v1 is open, so it also accepts an undeclared `note` of any type, but `Invoice` v1 declares `note` as string; declare `note` in `Order` v1 or make it closed

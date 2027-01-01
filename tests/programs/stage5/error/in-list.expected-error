@@ -1,0 +1,1 @@
+in-list.rhm:12:1: `Invoice` v1 rejects some valid `Order` v1 payloads: `items[].sku` can be null

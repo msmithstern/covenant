@@ -1,0 +1,7 @@
+#lang covenant
+contract Order v1:
+  fields:
+    n: int
+  rules:
+    n > 0
+connect Order v1 -> Order v1

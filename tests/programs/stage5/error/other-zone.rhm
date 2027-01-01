@@ -1,0 +1,12 @@
+#lang covenant
+closed contract Order v1:
+  fields:
+    t: timestamp(assume "-05:00")
+
+
+closed contract Invoice v1:
+  fields:
+    t: timestamp(assume "+01:00")
+
+
+connect Order v1 -> Invoice v1

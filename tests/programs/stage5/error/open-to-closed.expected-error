@@ -1,0 +1,1 @@
+open-to-closed.rhm:12:1: `Order` v1 is open, so it also accepts undeclared fields, but `Invoice` v1 is closed; make `Order` v1 closed

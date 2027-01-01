@@ -105,6 +105,15 @@ fun check_program(p :: Program):
       check_bool(r.body, env, #false)
   for (m: p.migrations):
     check_migration(m, p.contracts)
+  for (c: p.connections):
+    check_ref(c.producer, p.contracts)
+    check_ref(c.consumer, p.contracts)
+
+// A connection must name contracts that exist. Whether their fields fit is
+// found by connect.rhm.
+fun check_ref(r :: ContractRef, contracts :: List):
+  unless find_contract(contracts, r.name, r.version)
+  | fail(r.at, "there is no contract `" +& r.name +& "` v" +& r.version)
 
 // ------------------------------------------------------- finding fields
 

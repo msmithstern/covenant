@@ -1,0 +1,14 @@
+#lang covenant
+closed contract Order v1:
+  fields:
+    n: int
+    e: enum {"a"}
+    s: enum {"a", "b"}
+    m: int
+closed contract Invoice v1:
+  fields:
+    n: decimal
+    e: enum {"a", "b"}
+    s: string
+    optional m: int?
+connect Order v1 -> Invoice v1

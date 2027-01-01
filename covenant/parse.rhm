@@ -191,23 +191,32 @@ fun expect_name(c :: Cursor) :: Syntax:
 // `stx` is the whole file, or #false if it is empty.
 fun parse_program(stx) :: Program:
   let groups = if stx | (stx :: Syntax).unwrap_sequence() | []
-  let values(contracts, migrations):
-    for values(contracts :: List = [], migrations :: List = []) (g: groups):
-      if cursor(g).at_word("migrate")
-      | let m = parse_migration(g)
-        let first = migrations.find(fun (d :: Migration):
-                                      d.name == m.name && d.old == m.old && d.new == m.new)
-        when first
-        | fail(m.src.at, "duplicate migration `" +& m.name +& "` v" +& m.old +& " -> v" +& m.new
-                           +& first_at(first.src.at))
-        values(contracts, migrations.add(m))
-      | let c = parse_declaration(g)
-        let first = contracts.find(fun (d :: Contract): d.name == c.name && d.version == c.version)
-        when first
-        | fail(c.src.at, "duplicate contract `" +& c.name +& "` v" +& c.version
-                           +& first_at(first.src.at))
-        values(contracts.add(c), migrations)
-  Program(contracts, migrations)
+  let values(contracts, migrations, connections):
+    for values(contracts :: List = [], migrations :: List = [], connections :: List = []) (g: groups):
+      cond
+      | cursor(g).at_word("migrate"):
+          let m = parse_migration(g)
+          let first = migrations.find(fun (d :: Migration):
+                                        d.name == m.name && d.old == m.old && d.new == m.new)
+          when first
+          | fail(m.src.at, "duplicate migration `" +& m.name +& "` v" +& m.old +& " -> v" +& m.new
+                             +& first_at(first.src.at))
+          values(contracts, migrations.add(m), connections)
+      | cursor(g).at_word("connect"):
+          let c = parse_connection(g)
+          let first = connections.find(fun (d :: Connection): connection_id(d) == connection_id(c))
+          when first
+          | fail(c.src.at, "duplicate connection " +& ref_text(c.producer) +& " -> "
+                             +& ref_text(c.consumer) +& first_at(first.src.at))
+          values(contracts, migrations, connections.add(c))
+      | ~else:
+          let c = parse_declaration(g)
+          let first = contracts.find(fun (d :: Contract): d.name == c.name && d.version == c.version)
+          when first
+          | fail(c.src.at, "duplicate contract `" +& c.name +& "` v" +& c.version
+                             +& first_at(first.src.at))
+          values(contracts.add(c), migrations, connections)
+  Program(contracts, migrations, connections)
 
 fun first_at(at :: Place) :: String:
   " (first at " +& at.line +& ":" +& at.col +& ")"
@@ -216,8 +225,6 @@ fun parse_declaration(g :: Syntax) :: Contract:
   let c = cursor(g)
   let is_closed = c.at_word("closed")
   match c.word()
-  | "connect":
-      fail(c.start, "`" +& c.word() +& "` is not supported yet")
   | "closed":
       c.next()
       expect_word(c, "contract")
@@ -270,6 +277,23 @@ fun only_digits(s :: String) :: Boolean:
 
 // `migrate Order v1 -> v2`, alone or with a block of assignments and
 // `remove {...}`.
+// `connect Order v1 -> Invoice v1`
+fun parse_connection(g :: Syntax) :: Connection:
+  let c = cursor(g)
+  c.next()
+  let producer = parse_ref(c)
+  expect_word(c, "->")
+  let consumer = parse_ref(c)
+  check_end(c)
+  Connection(Src(c.start, "connect"), producer, consumer)
+
+fun parse_ref(c :: Cursor) :: ContractRef:
+  let name = expect_name(c)
+  ContractRef(word(name), place(name), parse_version(c))
+
+fun ref_text(r :: ContractRef) :: String:
+  "`" +& r.name +& "` v" +& r.version
+
 fun parse_migration(g :: Syntax) :: Migration:
   let c = cursor(g)
   c.next()

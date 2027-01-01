@@ -1,0 +1,1 @@
+plain-object.rhm:12:1: `Invoice` v1 rejects some valid `Order` v1 payloads: `card` does not declare its fields in `Order` v1, so `card.brand` can have any type

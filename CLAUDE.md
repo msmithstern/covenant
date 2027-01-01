@@ -55,6 +55,7 @@ covenant/        the language, installed as package "covenant" (--link)
   migrate.rhm    runs a migration on a payload (stage 4)
   rewrite.rhm    v2's rules and what it requires of its fields, in terms of v1 (stage 4)
   versions.rhm   compatibility and preservation; replays every payload (stage 4)
+  connect.rhm    connections between services; runs every check that uses Z3 (stage 5)
 tests/
   spec/          tests written by the user (the agent never edits these)
     json/ok/ json/error/ positions.txt   stage 0 (see tests/spec/README.md)
@@ -64,9 +65,10 @@ tests/
     programs/stage2/CONTRACT/  contract.rhm, ok/ and error/ payloads (see Stage 2 validation)
     programs/stage3/  ok/, warning/ and error/ programs (see Stage 3 checks)
     programs/stage4/  the same, and migrate/ (see Stage 4 versions and migrations)
+    programs/stage5/  ok/, warning/ and error/ (see Stage 5 connections and imports)
   json/          the agent's JSON tests, same layout as spec/json/
   unit/          unit tests (raco test); helpers/ holds code they share
-  programs/stage1/ stage2/ stage3/ stage4/  the agent's tests, same layout as in spec/programs/
+  programs/stage1/ stage2/ stage3/ stage4/ stage5/  the agent's tests, same layout as in spec/programs/
   programs/pass/ fail/ runfail/   with .expected / .expected-error / .expected-warnings
   fixtures/      payloads, fake z3 scripts
   run-tests.rkt  test runner (from Tally); its parts run at the same time, or one: `racket tests/run-tests.rkt stage4/ok`
@@ -281,7 +283,7 @@ Approved 2026-12-23. Every message follows `FILE:LINE:COL: `. In the tables `⏎
 - A `;` is reported before any other syntax error in the file, except one in a token before it, such as a bad string escape.
 - Other Shrubbery errors are passed through in the same format, with Shrubbery's own wording.
 
-**Declarations.** `connect` is an error until stage 5.
+**Declarations.**
 
 | Program from line 2 | At | Message |
 |---|---|---|
@@ -884,8 +886,8 @@ migrate Order v1 -> v2:
 Leaving `tracking_number` out of the migration must give "`shipments[0].tracking_number` can be missing"; writing `tracking_number: null` must give "rule `tracked` can fail".
 
 ## Stage 5 connections and imports
-Approved 2026-12-31. Nothing here is built yet. Two halves, each verified by the user and committed on its own:
-1. **Connections**, within one file. Wait for the user's tests in `tests/spec/programs/stage5/` first.
+Approved 2026-12-31. Connections are built (2026-12-31); imports are not. Two halves, each verified by the user and committed on its own:
+1. **Connections**, within one file.
 2. **Imports**, only after the user has verified connections. **If they are not finished by the evening of Jan 2, 2027, they are dropped.**
 
 **Language.**

@@ -11,7 +11,7 @@
          (only-in (lib "covenant/types.rhm") check_program)
          (only-in (lib "covenant/core.rhm") program_contracts))
 
-(provide make-random random-contract random-migration random-versions random-payload longest-list setting)
+(provide make-random random-contract random-migration random-versions random-connection random-payload longest-list setting)
 
 (define (setting name default) (or (string->number (or (getenv name) "")) default))
 
@@ -162,6 +162,13 @@ END
   ;; A rule may not fit the changed types; then another try.
   (define program (with-handlers ([exn:fail:user? (lambda (_) #f)]) (read-text text)))
   (if program (values program text) (random-versions)))
+
+;; The same two contracts as a producer and a consumer. -> the program and its text
+(define (random-connection)
+  (define-values (_ versions) (random-versions))
+  (define text (string-append (string-replace versions "contract T v2:" "contract U v1:")
+                              "connect T v1 -> U v1\n"))
+  (values (read-text text) text))
 
 (define (read-text text)
   (define file (make-temporary-file "covenant-random-~a.rhm"))

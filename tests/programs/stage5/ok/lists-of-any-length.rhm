@@ -1,0 +1,16 @@
+#lang covenant
+closed contract Order v1:
+  fields:
+    items:
+      list:
+        qty: int
+  rules:
+    FOR EACH i IN items: i.qty > 1
+closed contract Invoice v1:
+  fields:
+    items:
+      list:
+        qty: int
+  rules:
+    FOR EACH i IN items: i.qty > 0
+connect Order v1 -> Invoice v1

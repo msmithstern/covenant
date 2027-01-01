@@ -1,0 +1,1 @@
+right-version.rhm:17:1: `Invoice` v1 rejects some valid `Order` v2 payloads: rule `n > 5` (16:5) can fail

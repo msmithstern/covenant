@@ -1,0 +1,1 @@
+open-nested.rhm:13:1: `Order` v1 is open, so it also accepts an undeclared `card.note` of any type, but `Invoice` v1 declares `card.note` as string; declare `card.note` in `Order` v1 or make it closed

@@ -1,0 +1,13 @@
+#lang covenant
+contract Order v1:
+  fields:
+    card:
+      object:
+        last4: string
+contract Invoice v1:
+  fields:
+    card:
+      object:
+        last4: string
+        optional note: string
+connect Order v1 -> Invoice v1

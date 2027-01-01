@@ -1,0 +1,1 @@
+plain-list.rhm:12:1: `Invoice` v1 rejects some valid `Order` v1 payloads: `tags` does not declare the type of its elements in `Order` v1, so they can have any type

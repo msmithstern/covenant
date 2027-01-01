@@ -61,21 +61,15 @@ import:
   "json.rkt" as json
 
 export:
-  check_all
   check_versions
+  // for connect.rhm
+  investigate Findings Trouble Shown
   // for the tests
-  pairs_to_check Pair investigate Findings found_nothing
+  pairs_to_check Pair found_nothing confirm_rule confirm_demand
 
 // Two versions to compare. `m` is the migration, or #false. `at` is where
 // errors about them are reported.
 class Pair(at :: Place, old :: Contract, new :: Contract, m :: maybe(Migration))
-
-// Everything that uses Z3, for main.rkt.
-fun check_all(p :: Program):
-  try:
-    check_rules(p)
-    check_versions(p)
-    ~catch _ :: CannotRunZ3: #void
 
 fun check_versions(p :: Program):
   let bound = list_bound()
@@ -112,9 +106,9 @@ fun pairs_to_check(p :: Program) :: List:
 // accepts it but reads it differently.
 class Shown(payload :: maybe(String), migrated :: maybe(String))
 
-// The first thing found to go wrong: a sentence for the message, whether it
-// needs an undeclared field, and a payload.
-class Trouble(reason :: String, is_open :: Boolean, shown :: Shown)
+// The first thing found to go wrong: a sentence for the message, the field if
+// it is about one, whether it needs an undeclared field, and a payload.
+class Trouble(reason :: String, field :: maybe(String), is_open :: Boolean, shown :: Shown)
 
 // What an investigation found: the first failure or #false, and what could not
 // be decided before it, each as [what, the Undecided].
@@ -128,7 +122,7 @@ fun check_pair(pair :: Pair, bound :: Int):
   let v1 = "v" +& old.version
   let v2 = "v" +& new.version
   let name = "`" +& new.name +& "`"
-  let found = investigate(old, new, m, bound)
+  let found = investigate(old, new, m, bound, version_names(old, new))
   fun warning(message :: String): warn_at(at.source, at.line, at.col, message)
 
   let already_said:
@@ -155,6 +149,7 @@ fun check_pair(pair :: Pair, bound :: Int):
         | m: "the migration of " +& name +& " " +& v1 +& " -> " +& v2 +& " can break " +& v2 +& ": "
                +& failure.reason
         | failure.is_open: name +& " " +& v1 +& " is open, so " +& failure.reason
+                               +& fixes(old, new, failure.field)
         | ~else: name +& " " +& v2 +& " rejects some valid " +& v1
                    +& " payloads, so a migration is required: " +& failure.reason
       let Shown(payload, migrated) = failure.shown
@@ -163,16 +158,19 @@ fun check_pair(pair :: Pair, bound :: Int):
                         +& (if migrated | "\n  migrated: " +& migrated | ""))
   // If this cannot be decided, nothing is said: nothing is wrong with the
   // migration itself.
-  | m && found_nothing(investigate(old, new, #false, bound)):
+  | m && found_nothing(investigate(old, new, #false, bound, version_names(old, new))):
       warning(name +& " " +& v2 +& " already accepts every valid " +& v1
                 +& " payload, so this migration is not needed")
   | ~else: #void
 
-// `m` is #false to ask about the payloads as they are.
-fun investigate(old :: Contract, new :: Contract, m :: maybe(Migration), bound :: Int) :: Findings:
+// `m` is #false to ask about the payloads as they are. `old` and `new` can
+// also be the producer and the consumer of a connection (connect.rhm); `names`
+// is how the reasons call them.
+fun investigate(old :: Contract, new :: Contract, m :: maybe(Migration), bound :: Int,
+                names :: Names) :: Findings:
   let is_kept = !m
   let fields = new_fields(old, new, m)
-  let all_demands = demands(old, new, fields, is_kept) ++ of_undeclared(old, new, is_kept)
+  let all_demands = demands(old, new, fields, is_kept, names) ++ of_undeclared(old, new, is_kept, names)
   let needs_open = all_demands.filter(~keep: fun (d :: Demand): d.is_open)
   let ordinary = all_demands.filter(~skip: fun (d :: Demand): d.is_open)
 
@@ -189,8 +187,7 @@ fun investigate(old :: Contract, new :: Contract, m :: maybe(Migration), bound :
     for values(so_far = so_far) (d :: Demand: ds):
       part(so_far, d.shown, Rule(new.src, #false, d.ok), [],
            fun (payload): confirm_demand(d, old, new, m, payload),
-           fun (shown): Trouble(d.reason +& (if d.is_open | fixes(old, new, d) | ""),
-                                d.is_open, shown))
+           fun (shown): Trouble(d.reason, d.shown, d.is_open, shown))
 
   let after_fields = check_demands(Findings(#false, []), ordinary)
   // The rules of v2 only matter if its fields are fine. For most fields that
@@ -203,14 +200,14 @@ fun investigate(old :: Contract, new :: Contract, m :: maybe(Migration), bound :
     for values(so_far = after_fields) (r :: Rule: new.rules):
       part(so_far, r, rewrite_rule(r, fields), unproven,
            fun (payload): confirm_rule(r, old, new, m, payload),
-           fun (shown): Trouble("rule " +& listed([r]) +& " can fail", #false, shown))
+           fun (shown): Trouble("rule " +& listed([r]) +& " can fail", #false, #false, shown))
   check_demands(after_rules, needs_open)
 
 // A closed v2 rejects any field that an open v1 lets through.
-fun of_undeclared(old :: Contract, new :: Contract, is_kept :: Boolean) :: List:
+fun of_undeclared(old :: Contract, new :: Contract, is_kept :: Boolean, names :: Names) :: List:
   if is_kept && !old.is_closed && new.is_closed
   | let name = unused_name(old.fields ++ new.fields, 0)
-    [Demand("it also accepts undeclared fields, but v" +& new.version +& " is closed", name,
+    [Demand("it also accepts undeclared fields, but " +& names.new +& " is closed", name,
             " is not allowed", Bool(new.src, #false), AddMember([], name, TString()), #true)]
   | []
 
@@ -218,9 +215,9 @@ fun unused_name(fields :: List, n :: Int) :: String:
   let name = if n == 0 | "note" | "note" +& n
   if (for any (f :: Field: fields): f.name == name) | unused_name(fields, n + 1) | name
 
-fun fixes(old :: Contract, new :: Contract, d :: Demand) :: String:
+fun fixes(old :: Contract, new :: Contract, field) :: String:
   ("; add `migrate " +& old.name +& " v" +& old.version +& " -> v" +& new.version +& "`, which drops "
-     +& (if new.is_closed | "them" | "the undeclared `" +& d.shown +& "`")
+     +& (if new.is_closed | "them" | "the undeclared `" +& field +& "`")
      +& ", or make v" +& old.version +& " closed")
 
 // ---------------------------------------------------------------- replay
@@ -232,7 +229,7 @@ fun messages(problems :: List) :: List:
   problems.map(fun (p :: Problem): p.message)
 
 fun disagree(what :: String, payload):
-  internal_error("the validator disagrees with Z3 about two versions: " +& what
+  internal_error("the validator disagrees with Z3 about two contracts: " +& what
                    +& ", for the payload " +& json_text(payload))
 
 // Z3's payload, with the fields of each object in the order of the contract.
@@ -265,7 +262,7 @@ fun confirm_rule(r :: Rule, old :: Contract, new :: Contract, m :: maybe(Migrati
 fun confirm_demand(d :: Demand, old :: Contract, new :: Contract, m :: maybe(Migration), payload) :: Shown:
   let changed = read_again(change(in_order(payload, old.fields), d.change))
   let wrong = validate(old, changed)
-  unless wrong == [] | disagree("v1 rejects it: " +& messages(wrong)[0], changed)
+  unless wrong == [] | disagree("the first rejects it: " +& messages(wrong)[0], changed)
   if !d.expected
   | Shown(#false, #false)
   | let values(result, shown) = next_payload(old, new, m, changed)

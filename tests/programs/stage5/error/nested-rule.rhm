@@ -1,0 +1,14 @@
+#lang covenant
+closed contract Order v1:
+  fields:
+    box:
+      object:
+        w: int
+closed contract Invoice v1:
+  fields:
+    box:
+      object:
+        w: int
+  rules:
+    box.w > 0
+connect Order v1 -> Invoice v1

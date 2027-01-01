@@ -1,0 +1,12 @@
+#lang covenant
+closed contract Order v1:
+  fields:
+    card: object
+
+
+closed contract Invoice v1:
+  fields:
+    card:
+      object:
+        optional brand: string
+connect Order v1 -> Invoice v1

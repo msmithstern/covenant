@@ -2,7 +2,7 @@
 
 Covenant is a language for data contracts between services. A contract says what a payload must look like, including rules that relate fields to each other. It also covers how contracts change between versions and how old data migrates to new ones.
 
-It is under construction. So far, contracts are parsed and type-checked, their rules are checked with Z3 for conflicts and redundancy, and JSON payloads are validated against them. Versions of a contract are compared, and migrations between them are checked. There is no command for validating or migrating payloads yet, only functions that the tests call. Connections do not exist yet.
+It is under construction. So far, contracts are parsed and type-checked, their rules are checked with Z3 for conflicts and redundancy, and JSON payloads are validated against them. Versions of a contract are compared, and migrations between them are checked. There is no command for validating or migrating payloads yet, only functions that the tests call. Connections between services are checked too, if both contracts are in the same file; importing contracts from other files does not exist yet.
 
 ```
 #lang covenant
@@ -44,7 +44,7 @@ Two things are stricter than JSON requires: duplicate keys are an error, and so 
 refund.rhm:10:5: `refunded_at` may be null; check `refunded_at IS NOT NULL` first
 ```
 
-The type checker makes sure that fields that may be null or missing are checked before they are used. The parser turns the shorthand forms into a small core language, which is all that the later stages will see. `connect` is not supported yet. Example programs: `tests/programs/stage1/ok/payment.rhm`, and one program for each error in `tests/programs/stage1/error/`.
+The type checker makes sure that fields that may be null or missing are checked before they are used. The parser turns the shorthand forms into a small core language, which is all that the later stages will see. Example programs: `tests/programs/stage1/ok/payment.rhm`, and one program for each error in `tests/programs/stage1/error/`.
 
 **Stage 2: validating payloads** (`covenant/validate.rhm`, `timestamp.rhm`, and the matcher in `regex.rhm`). First the fields are checked, and every one that is missing, null, of the wrong type or not allowed is reported. If they are all fine, the rules run, and every rule that fails is reported with the values it read. A payload for the contract above with `"amount": "12.34"` and one with `"refunded_at": null` give:
 
@@ -84,6 +84,15 @@ t.rhm:12:1: the migration of `T` v1 -> v2 can break v2: rule `n > 5` (11:5) can 
 
 A migration that isn't needed gives a warning. The main example is `tests/spec/programs/stage4/ok/order.rhm`. Payloads before and after migrating are in `tests/programs/stage4/migrate/`.
 
+**Stage 5: connections** (`covenant/connect.rhm`). `connect Order v1 -> Invoice v1` checks that the consumer, `Invoice`, accepts every payload that the producer, `Order`, allows. If not, it prints one that shows the problem:
+
+```
+t.rhm:12:1: `Invoice` v1 rejects some valid `Order` v1 payloads: rule `n > 5` (11:5) can fail
+  producer payload: {"n": 1}
+```
+
+An open producer may send fields that it doesn't declare. So it cannot be connected to a closed consumer, or to one that declares an optional field the producer doesn't. Migrations are not applied. Example programs: `tests/spec/programs/stage5/` and `tests/programs/stage5/`.
+
 ## Tests
 
 - `tests/spec/`: written by hand before each stage; see its README for the format.
@@ -92,13 +101,14 @@ A migration that isn't needed gives a warning. The main example is `tests/spec/p
 - `tests/programs/stage2/`: contracts, each with payloads that must be accepted and payloads that must be rejected with the exact messages.
 - `tests/programs/stage3/`: contracts that must compile silently, with exact warnings, or with an exact error.
 - `tests/programs/stage4/`: the same for versions, plus migrations with payloads before and after.
+- `tests/programs/stage5/`: the same for connections.
 - `tests/unit/`: unit tests, including 500 random JSON trees written out and read back, random patterns compared with Racket's regexps, and valid programs and payloads damaged at random, which must never crash the checker or the validator.
 
 How the Z3 checks are tested:
 
 - Every payload that Z3 finds is run through the JSON reader and the validator before it is believed. If they disagree, Covenant reports an internal error.
 - When Z3 says that no payload exists, there is nothing to run. So random rules are compared on random payloads: Z3 and the validator must give the same result, and no payload may contradict what was proven about a random contract. Random patterns are compared as well.
-- Random migrations are tested in the same two ways. Z3's view of a migrated payload must match what the validator says after the real migration, and when a migration or a new version is proven safe, it must accept every valid random payload.
+- Random migrations are tested in the same two ways. Z3's view of a migrated payload must match what the validator says after the real migration, and when a migration or a new version is proven safe, it must accept every valid random payload. Random connections are tested the same way.
 
 ## Known limitations
 
@@ -107,7 +117,7 @@ How the Z3 checks are tested:
 - The translation of rules to Z3 is tested, not proven correct.
 - Z3 does not recognize that a sum split into `WHERE` parts adds up to the whole sum. For example, whether `SUM(x IN xs: x)` equals `SUM(x IN xs WHERE x > 2: x) + SUM(x IN xs WHERE NOT x > 2: x)` ends in "could not decide".
 - Migrations drop some data. If v1 is open, a payload may have fields that v1 does not declare. Migrating drops such a field if v2 declares a field with the same name, or if v2 is closed. A migration that rebuilds an object also drops any undeclared fields inside it.
-- Checks cover the contracts, not the running services. Covenant cannot tell whether a service validates the data it sends. A service that is already deployed keeps the contract it was built with, so if a contract changes, it must be checked again and the service redeployed. This will also apply to connections between services, which are not built yet.
+- Checks cover the contracts, not the running services. Covenant cannot tell whether a service validates the data it sends. A service that is already deployed keeps the contract it was built with, so if a contract changes, it must be checked again and the service redeployed. This also applies to both sides of a connection.
 - Validation messages contain values from the payload. Those values may be private, so treat the messages like the payloads themselves.
 
 ## More

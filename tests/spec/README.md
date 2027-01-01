@@ -188,3 +188,31 @@ For a contract that is open you may need a migration if an optional field is add
 - Random payloads, to check that v2 accepts every migrated payload when Z3 says the migration is safe
 - Random payloads, to check that Z3's version of each rule agrees with the real migration and validator
 - 18 bugs planted on purpose, to check that the tests catch them
+
+
+## Stage 5: Connections between services (`programs/stage5/`)
+
+**What it tests:**
+A passing connection promises that every consumer accepts every payload the producer's contract allows. This assumes the producer follows the contract and gurantees the consumer will. 
+
+**Layout:** `ok/` and `error/` work as in stage 4, and the error files leave out the
+example payload here too. All the tests use the same two services: `GradeBook` sends
+scores and `GradeDisplay` receives them.
+
+**Cases**
+
+| Test                    | What it checks |
+| ----------------------- | -------------- |
+| ok/stricter-producer    | a stricter producer and looser consumer is ok|
+| error/wrong-direction   | same contract in the other direction fails|
+| error/missing-field     | consumer relies on a field not promised by producer |
+| error/undeclared-field  | producer takes a field consumer doesn't mention |
+| error/open-to-closed    | producer can send what consumer doesn't allow |
+
+**Left to the agent** (reviewed by me):
+
+- Every error message in the spec that my tests don't cover, such as a contract that doesn't exist or the same connection twice
+- Connections with nested fields and lists
+- "Could not decide" warnings, using a fake Z3 that gives up
+- Random payloads, to check that the consumer accepts everything the producer allows when a connection passes
+- Bugs planted on purpose, to check that the tests catch them

@@ -1,0 +1,5 @@
+#lang covenant
+import "gradebook.rhm" as Book
+import "display.rhm" as Display
+
+connect Book.Grade v1 -> Display.Grade v1

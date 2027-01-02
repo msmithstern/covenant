@@ -198,6 +198,7 @@ A passing connection promises that every consumer accepts every payload the prod
 **Layout:** `ok/` and `error/` work as in stage 4, and the error files leave out the
 example payload here too. All the tests use the same two services: `GradeBook` sends
 scores and `GradeDisplay` receives them.
+Each folder in `import/` has a `main.rhm` that connects two contracts from other files. If it should fail, the message is in `main.expected-error`.
 
 **Cases**
 
@@ -208,9 +209,10 @@ scores and `GradeDisplay` receives them.
 | error/missing-field     | consumer relies on a field not promised by producer |
 | error/undeclared-field  | producer takes a field consumer doesn't mention |
 | error/open-to-closed    | producer can send what consumer doesn't allow |
+| import/same-name        | two services with same contract name is fine in dif files |
+| import/broken-rule      | a broken rule in an imported file is reported with that file's name and line |
 
 **Left to the agent** (reviewed by me):
-
 - Every error message in the spec that my tests don't cover, such as a contract that doesn't exist or the same connection twice
 - Connections with nested fields and lists
 - "Could not decide" warnings, using a fake Z3 that gives up

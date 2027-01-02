@@ -1,0 +1,6 @@
+#lang covenant
+closed contract Grade v1:
+  fields:
+    score: int
+  rules:
+    score >= 60

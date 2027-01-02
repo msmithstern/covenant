@@ -1,0 +1,1 @@
+main.rhm:5:1: `Display.Grade` v1 rejects some valid `Book.Grade` v1 payloads: rule `score >= 60` (display.rhm:6:5) can fail

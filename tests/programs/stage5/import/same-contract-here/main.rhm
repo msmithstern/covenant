@@ -1,0 +1,8 @@
+#lang covenant
+import "vendor.rhm" as Vendor
+closed contract Order v3:
+  fields:
+    n: int
+  rules:
+    n > 0
+connect Vendor.Order v3 -> Order v3

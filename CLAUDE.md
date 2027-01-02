@@ -56,6 +56,8 @@ covenant/        the language, installed as package "covenant" (--link)
   rewrite.rhm    v2's rules and what it requires of its fields, in terms of v1 (stage 4)
   versions.rhm   compatibility and preservation; replays every payload (stage 4)
   connect.rhm    connections between services; runs every check that uses Z3 (stage 5)
+  imports.rhm    reads the contracts of imported files; finds cycles (stage 5)
+  imports.rkt    finds and compiles imported files (stage 5)
 tests/
   spec/          tests written by the user (the agent never edits these)
     json/ok/ json/error/ positions.txt   stage 0 (see tests/spec/README.md)
@@ -65,7 +67,7 @@ tests/
     programs/stage2/CONTRACT/  contract.rhm, ok/ and error/ payloads (see Stage 2 validation)
     programs/stage3/  ok/, warning/ and error/ programs (see Stage 3 checks)
     programs/stage4/  the same, and migrate/ (see Stage 4 versions and migrations)
-    programs/stage5/  ok/, warning/ and error/ (see Stage 5 connections and imports)
+    programs/stage5/  ok/, warning/, error/ and import/ (see Stage 5 connections and imports)
   json/          the agent's JSON tests, same layout as spec/json/
   unit/          unit tests (raco test); helpers/ holds code they share
   programs/stage1/ stage2/ stage3/ stage4/ stage5/  the agent's tests, same layout as in spec/programs/
@@ -886,7 +888,7 @@ migrate Order v1 -> v2:
 Leaving `tracking_number` out of the migration must give "`shipments[0].tracking_number` can be missing"; writing `tracking_number: null` must give "rule `tracked` can fail".
 
 ## Stage 5 connections and imports
-Approved 2026-12-31. Connections are built (2026-12-31); imports are not. Two halves, each verified by the user and committed on its own:
+Approved 2026-12-31. Connections were verified on 2027-01-02; so were imports. Two halves, each verified by the user and committed on its own:
 1. **Connections**, within one file.
 2. **Imports**, only after the user has verified connections. **If they are not finished by the evening of Jan 2, 2027, they are dropped.**
 
@@ -923,7 +925,7 @@ connect Vendor.Order v3 -> Billing.Order v1
 - Imported contracts can be used only in `connect`. Both versions of a migration must be in one file, and versions are compared only within a file.
 - Imports are not passed on: what `vendor.rhm` imports cannot be reached through `Vendor`.
 - Cycles are errors.
-- The importing file must be checked again after an imported file changes. Racket does not do that with a plain `require` (tested 2026-12-31: the imported file's compiled form stays the same); registering the imported file with `register-external-file` does. This needs its own test.
+- The importing file must be checked again after an imported file changes. Racket does not do that with a plain `require` (tested 2026-12-31: the imported file's compiled form stays the same); registering the imported file with `register-external-file` does, and `register-external-module` covers what that file imports itself (`imports.rkt`; tested in `import-recheck-test.rkt`).
 
 **Messages.** `Order` v1 is at 2:1, `Invoice` v1 at 7:1 with its rule at 11:5, and `connect` at 12:1.
 
@@ -936,6 +938,8 @@ connect Vendor.Order v3 -> Billing.Order v1
 | open producer, closed consumer | `` t.rhm:12:1: `Order` v1 is open, so it also accepts undeclared fields, but `Invoice` v1 is closed; make `Order` v1 closed `` |
 | `connect Order v1 -> Invoice v2` | `` t.rhm:12:21: there is no contract `Invoice` v2 `` |
 | `connect Order v1 Invoice v1` | `` t.rhm:12:17: expected `->` `` |
+| `connect Order v1 -> Invoice` (approved 2027-01-02) | `` t.rhm:12:28: expected a version such as `v1` `` |
+| `connect Order v1 -> Invoice v1 now` (approved 2027-01-02) | `` t.rhm:12:32: unexpected `now` `` |
 | the same connection twice | `` t.rhm:13:1: duplicate connection `Order` v1 -> `Invoice` v1 (first at 12:1) `` |
 | rule undecided | `` warning: t.rhm:12:1: could not decide whether a valid `Order` v1 payload can break rule `n > 5` (11:5) `` |
 | field undecided | `` warning: t.rhm:12:1: could not decide whether `Invoice` v1 accepts `m` from every valid `Order` v1 payload `` |

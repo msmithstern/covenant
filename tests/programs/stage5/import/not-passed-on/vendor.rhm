@@ -1,0 +1,5 @@
+#lang covenant
+import "inner.rhm" as Inner
+closed contract Order v3:
+  fields:
+    n: int

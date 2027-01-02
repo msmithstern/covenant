@@ -1,0 +1,5 @@
+#lang covenant
+import "base.rhm" as Base
+closed contract A v1:
+  fields:
+    n: int

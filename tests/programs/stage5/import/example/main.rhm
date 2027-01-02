@@ -1,0 +1,5 @@
+#lang covenant
+import "vendor.rhm" as Vendor
+import "billing.rhm" as Billing
+
+connect Vendor.Order v3 -> Billing.Order v1

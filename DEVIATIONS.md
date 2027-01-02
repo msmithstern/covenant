@@ -82,4 +82,4 @@ This changes the copying rule that was first approved for stage 4, where fields 
 ### Structure
 
 **Contracts may live in several files and be imported.**
-The proposal didn't say. Single-file programs come first. Imports are the second half of stage 5, written `import "vendor.rhm" as Vendor`, and are dropped if they are not finished by the evening of Jan 2, 2027. Imported contracts can be used only in `connect` (decided 2026-12-31).
+The proposal didn't say. Single-file programs come first. Imports are the second half of stage 5, written `import "vendor.rhm" as Vendor`. Imported contracts can be used only in `connect` (decided 2026-12-31).

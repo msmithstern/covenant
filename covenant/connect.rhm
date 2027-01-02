@@ -55,25 +55,22 @@ fun check_connections(p :: Program):
   let bound = list_bound()
   for (c :: Connection: p.connections):
     // A contract accepts its own payloads, so there is nothing to ask.
-    unless c.producer.name == c.consumer.name && c.producer.version == c.consumer.version
-    | check_connection(c.src.at, contract(p, c.producer), contract(p, c.consumer), bound)
+    unless c.producer.shown() == c.consumer.shown()
+    | check_connection(p, c, bound)
 
-// The type checker has made sure that it exists.
-fun contract(p :: Program, r :: ContractRef) :: Contract:
-  find_contract(p.contracts, r.name, r.version)
-
-fun called(c :: Contract) :: String:
-  "`" +& c.name +& "` v" +& c.version
-
-fun check_connection(at :: Place, producer :: Contract, consumer :: Contract, bound :: Int):
-  let from = called(producer)
-  let to = called(consumer)
-  let found = investigate(producer, consumer, #false, bound, Names(from, to))
+fun check_connection(p :: Program, c :: Connection, bound :: Int):
+  let at = c.src.at
+  // The type checker has made sure that both exist.
+  let producer :: Contract = connected_contract(p, c.producer)
+  let consumer :: Contract = connected_contract(p, c.consumer)
+  let from = c.producer.shown()
+  let to = c.consumer.shown()
+  let found = investigate(producer, consumer, #false, bound, Names(from, to, at.source))
 
   for values(said :: List = []) ([what, u]: found.undecided):
     let message:
       match what
-      | r :: Rule: "a valid " +& from +& " payload can break " +& "rule " +& listed([r])
+      | r :: Rule: "a valid " +& from +& " payload can break " +& "rule " +& listed([r], ~from: at.source)
       | field: to +& " accepts `" +& field +& "` from every valid " +& from +& " payload"
     let text = "could not decide whether " +& message +& checked(u, bound)
     if said.contains(text)

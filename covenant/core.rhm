@@ -11,7 +11,7 @@ export:
   Place Src
   Program Contract Field Rule
   Migration Assignment Removal
-  Connection ContractRef
+  Import Connection ContractRef
   Type TInt TDecimal TString TBool TTimestamp TEnum TObject TList TNullable
   Expr Num Str Bool Path Arith Compare And Or Not If
   IsNull IsMissing In Matches ExactlyOne ForEach Sum Count
@@ -23,6 +23,7 @@ export:
   program_contracts
   program_migrations
   program_connections
+  imported_contracts
   contract_id migration_id connection_id
 
 // A position in a file; lines and columns count from 1.
@@ -31,7 +32,7 @@ class Place(source, line :: Int, col :: Int)
 // Where something starts, and its text as written (spaces collapsed).
 class Src(at :: Place, text :: String)
 
-class Program(contracts :: List, migrations :: List, connections :: List)
+class Program(contracts :: List, migrations :: List, imports :: List, connections :: List)
 class Contract(src :: Src, name :: String, version :: Int, is_closed :: Boolean,
                fields :: List, rules :: List)
 class Field(src :: Src, name :: String, is_optional :: Boolean, type)
@@ -45,8 +46,16 @@ class Migration(src :: Src, name :: String, name_at :: Place, old :: Int, new ::
 class Assignment(target, value)
 class Removal(field)
 
-// A contract named in a connection, and where its name is.
-class ContractRef(name :: String, at :: Place, version :: Int)
+// `import "vendor.rhm" as Vendor`. `contracts` are those of the imported file,
+// or #false until imports.rhm has read it.
+class Import(src :: Src, path :: String, path_at :: Place, name :: String, name_at :: Place,
+             contracts :: maybe(List))
+// A contract named in a connection, and where that is. `prefix` is the import
+// it comes from: "Vendor" in `Vendor.Order`, or #false for this file.
+class ContractRef(prefix :: maybe(String), name :: String, at :: Place, version :: Int):
+  // "`Vendor.Order` v3"
+  method shown() :: String:
+    "`" +& (if prefix | prefix +& "." | "") +& name +& "` v" +& version
 // `connect Order v1 -> Invoice v1`: whether the second contract accepts every
 // payload that the first one allows.
 class Connection(src :: Src, producer :: ContractRef, consumer :: ContractRef)
@@ -133,7 +142,7 @@ class IsWhole(arg :: Expr): extends Expr
 // and the function after it are where they are converted (to `PairList`s).
 fun core_datum(p :: Program) :: PairList:
   form("program", p.contracts.map(contract_datum) ++ p.migrations.map(migration_datum)
-                    ++ p.connections.map(connection_datum))
+                    ++ p.imports.map(import_datum) ++ p.connections.map(connection_datum))
 
 // The contracts, for Racket code (the test runner).
 fun program_contracts(p :: Program) :: PairList:
@@ -145,8 +154,12 @@ fun program_migrations(p :: Program) :: PairList:
 fun program_connections(p :: Program) :: PairList:
   PairList[& p.connections]
 
+fun imported_contracts(p :: Program, prefix :: String) :: PairList:
+  let i :: Import = p.imports.find(fun (i :: Import): i.name == prefix)
+  PairList[& i.contracts]
+
 // What tells contracts, migrations and connections apart: ("Order" 1),
-// ("Order" 1 2) and (("Order" 1) ("Invoice" 1)).
+// ("Order" 1 2) and ((#f "Order" 1) ("Billing" "Invoice" 1)).
 fun contract_id(c :: Contract) :: PairList:
   PairList[c.name, c.version]
 
@@ -154,8 +167,10 @@ fun migration_id(m :: Migration) :: PairList:
   PairList[m.name, m.old, m.new]
 
 fun connection_id(c :: Connection) :: PairList:
-  PairList[PairList[c.producer.name, c.producer.version],
-           PairList[c.consumer.name, c.consumer.version]]
+  PairList[ref_id(c.producer), ref_id(c.consumer)]
+
+fun ref_id(r :: ContractRef) :: PairList:
+  PairList[r.prefix, r.name, r.version]
 
 fun form(name :: String, parts :: List) :: PairList:
   PairList.cons(Symbol.from_string(name), PairList[& parts])
@@ -181,8 +196,13 @@ fun migration_datum(m :: Migration):
   form("migrate", [Symbol.from_string(m.name), m.old, m.new, & sets,
                    & (if removed == [] | [] | [form("remove", removed)])])
 
+fun import_datum(i :: Import):
+  form("import", [Symbol.from_string(i.name), i.path])
+
 fun connection_datum(c :: Connection):
-  fun ref(r :: ContractRef): PairList[Symbol.from_string(r.name), r.version]
+  fun ref(r :: ContractRef):
+    let parts = PairList[Symbol.from_string(r.name), r.version]
+    if r.prefix | PairList.cons(Symbol.from_string(r.prefix), parts) | parts
   form("connect", [ref(c.producer), ref(c.consumer)])
 
 fun rule_datum(r :: Rule):

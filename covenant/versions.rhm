@@ -200,7 +200,7 @@ fun investigate(old :: Contract, new :: Contract, m :: maybe(Migration), bound :
     for values(so_far = after_fields) (r :: Rule: new.rules):
       part(so_far, r, rewrite_rule(r, fields), unproven,
            fun (payload): confirm_rule(r, old, new, m, payload),
-           fun (shown): Trouble("rule " +& listed([r]) +& " can fail", #false, #false, shown))
+           fun (shown): Trouble("rule " +& listed([r], ~from: names.file) +& " can fail", #false, #false, shown))
   check_demands(after_rules, needs_open)
 
 // A closed v2 rejects any field that an open v1 lets through.

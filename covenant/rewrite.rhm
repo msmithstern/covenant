@@ -343,11 +343,12 @@ class ReplaceElements(route :: List, type)             // the same, instead of e
 class DropZone(route :: List, offset :: String)        // write a timestamp without a zone
 
 // How messages call the two contracts: "v1" and "v2" for versions, and
-// "`Order` v1" and "`Invoice` v1" for a connection.
-class Names(old :: String, new :: String)
+// "`Order` v1" and "`Invoice` v1" for a connection. `file` is where the message
+// points; a rule of an imported file is shown with its own file.
+class Names(old :: String, new :: String, file)
 
 fun version_names(old :: Contract, new :: Contract) :: Names:
-  Names("v" +& old.version, "v" +& new.version)
+  Names("v" +& old.version, "v" +& new.version, new.src.at.source)
 
 // `is_kept`: there is no migration, so v2 reads the v1 payload as it is.
 fun demands(old :: Contract, new :: Contract, fields :: Map, is_kept :: Boolean,

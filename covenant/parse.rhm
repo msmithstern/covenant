@@ -191,8 +191,9 @@ fun expect_name(c :: Cursor) :: Syntax:
 // `stx` is the whole file, or #false if it is empty.
 fun parse_program(stx) :: Program:
   let groups = if stx | (stx :: Syntax).unwrap_sequence() | []
-  let values(contracts, migrations, connections):
-    for values(contracts :: List = [], migrations :: List = [], connections :: List = []) (g: groups):
+  let values(contracts, migrations, imports, connections):
+    for values(contracts :: List = [], migrations :: List = [], imports :: List = [],
+               connections :: List = []) (g: groups):
       cond
       | cursor(g).at_word("migrate"):
           let m = parse_migration(g)
@@ -201,22 +202,28 @@ fun parse_program(stx) :: Program:
           when first
           | fail(m.src.at, "duplicate migration `" +& m.name +& "` v" +& m.old +& " -> v" +& m.new
                              +& first_at(first.src.at))
-          values(contracts, migrations.add(m), connections)
+          values(contracts, migrations.add(m), imports, connections)
+      | cursor(g).at_word("import"):
+          let i = parse_import(g)
+          let first = imports.find(fun (d :: Import): d.name == i.name)
+          when first
+          | fail(i.name_at, "`" +& i.name +& "` is already imported" +& first_at(first.name_at))
+          values(contracts, migrations, imports.add(i), connections)
       | cursor(g).at_word("connect"):
           let c = parse_connection(g)
           let first = connections.find(fun (d :: Connection): connection_id(d) == connection_id(c))
           when first
-          | fail(c.src.at, "duplicate connection " +& ref_text(c.producer) +& " -> "
-                             +& ref_text(c.consumer) +& first_at(first.src.at))
-          values(contracts, migrations, connections.add(c))
+          | fail(c.src.at, "duplicate connection " +& c.producer.shown() +& " -> "
+                             +& c.consumer.shown() +& first_at(first.src.at))
+          values(contracts, migrations, imports, connections.add(c))
       | ~else:
           let c = parse_declaration(g)
           let first = contracts.find(fun (d :: Contract): d.name == c.name && d.version == c.version)
           when first
           | fail(c.src.at, "duplicate contract `" +& c.name +& "` v" +& c.version
                              +& first_at(first.src.at))
-          values(contracts.add(c), migrations, connections)
-  Program(contracts, migrations, connections)
+          values(contracts.add(c), migrations, imports, connections)
+  Program(contracts, migrations, imports, connections)
 
 fun first_at(at :: Place) :: String:
   " (first at " +& at.line +& ":" +& at.col +& ")"
@@ -277,6 +284,22 @@ fun only_digits(s :: String) :: Boolean:
 
 // `migrate Order v1 -> v2`, alone or with a block of assignments and
 // `remove {...}`.
+// `import "vendor.rhm" as Vendor`. The file is read later (imports.rhm).
+fun parse_import(g :: Syntax) :: Import:
+  let c = cursor(g)
+  c.next()
+  let t = c.peek()
+  let wanted = "expected a file in quotes, such as `\"vendor.rhm\"`"
+  let path:
+    match t && t.unwrap()
+    | s :: ReadableString: to_string(s)
+    | ~else: fail(if t | place(t) | c.here_after(), wanted)
+  c.next()
+  expect_word(c, "as")
+  let name = expect_name(c)
+  check_end(c)
+  Import(Src(c.start, "import"), path, place(t), word(name), place(name), #false)
+
 // `connect Order v1 -> Invoice v1`
 fun parse_connection(g :: Syntax) :: Connection:
   let c = cursor(g)
@@ -288,11 +311,13 @@ fun parse_connection(g :: Syntax) :: Connection:
   Connection(Src(c.start, "connect"), producer, consumer)
 
 fun parse_ref(c :: Cursor) :: ContractRef:
-  let name = expect_name(c)
-  ContractRef(word(name), place(name), parse_version(c))
-
-fun ref_text(r :: ContractRef) :: String:
-  "`" +& r.name +& "` v" +& r.version
+  let first = expect_name(c)
+  let at = place(first)
+  if c.at_word(".")
+  | c.next()
+    let name = expect_name(c)
+    ContractRef(word(first), word(name), at, parse_version(c))
+  | ContractRef(#false, word(first), at, parse_version(c))
 
 fun parse_migration(g :: Syntax) :: Migration:
   let c = cursor(g)

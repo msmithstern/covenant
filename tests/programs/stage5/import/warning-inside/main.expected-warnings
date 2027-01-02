@@ -1,0 +1,1 @@
+warning: vendor.rhm:6:5: rule `n == n` is redundant: it always holds

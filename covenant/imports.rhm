@@ -1,0 +1,68 @@
+#lang rhombus
+
+// Imports (stage 5): `import "vendor.rhm" as Vendor`.
+//
+//   load_imports(program, file, compile)
+//
+// gives the program with the contracts of its imports filled in. `file` is the
+// full path of the program. For each import, in file order:
+//
+//   1. find the file, relative to the importing one
+//   2. make sure that it does not lead back to the importing file
+//   3. `compile` it, which runs all its own checks. An error there stops
+//      everything, and points into that file.
+//   4. read it again, for its contracts
+//
+// Step 4 parses the file a second time because a compiled file contains
+// nothing: a contract only exists while it is checked. This time its places
+// have the path as written in the import, so that a message can say
+// `(billing.rhm:9:5)`.
+//
+// The contracts are only used by `connect`, as `Vendor.Order`. What an imported
+// file imports itself is not passed on.
+
+import:
+  "core.rhm" open
+  "parse.rhm" open
+  "errors.rkt" open
+  "read.rkt" open
+  "imports.rkt" open
+
+export:
+  load_imports
+
+fun fail(at :: Place, message :: String):
+  static_error_at(at.source, at.line, at.col, message)
+
+fun load_imports(p :: Program, file, compile) :: Program:
+  let imports:
+    for List (i :: Import: p.imports):
+      when is_absolute(i.path)
+      | fail(i.path_at, "the path must be relative to this file")
+      let found = path_beside(file, i.path)
+      unless found
+      | fail(i.path_at, "there is no file `" +& i.path +& "`")
+      let way_back = path_to(file, found, [])
+      when way_back
+      | let names = [file_name(file), i.path, & way_back].drop_last(1) ++ [file_name(file)]
+        fail(i.path_at, "this import makes a cycle: " +& String.join(names, " -> "))
+      compile(found)
+      Import(i.src, i.path, i.path_at, i.name, i.name_at, read_program_of(found, i.path).contracts)
+  Program(p.contracts, p.migrations, imports, p.connections)
+
+fun read_program_of(file, source) :: Program:
+  parse_program(read_file(file, source))
+
+// The imports, as written, that lead from the file `here` to `goal`: [] if they
+// are the same file, #false if there are none. `seen` has the files on the way,
+// because there can be a cycle without `goal`; that one is reported when those
+// files are compiled. So is an import that does not exist.
+fun path_to(goal, here, seen :: List) :: maybe(List):
+  cond
+  | same_file(goal, here): []
+  | (for any (s: seen): same_file(s, here)): #false
+  | ~else:
+      for values(found = #false) (i :: Import: read_program_of(here, here).imports):
+        let next = !found && path_beside(here, i.path)
+        let rest = next && path_to(goal, next, seen.add(here))
+        if rest | [i.path, & rest] | found

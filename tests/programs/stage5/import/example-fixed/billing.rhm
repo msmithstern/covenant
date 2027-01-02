@@ -1,0 +1,9 @@
+#lang covenant
+contract Order v1:
+  fields:
+    id: string
+    currency: enum {"USD", "EUR", "GBP"}
+    total: decimal
+    optional note: string
+  rules:
+    total > 0

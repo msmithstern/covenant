@@ -1,0 +1,2 @@
+#lang covenant
+import "parts/a.rhm" as A

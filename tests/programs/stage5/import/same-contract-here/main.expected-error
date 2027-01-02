@@ -1,0 +1,1 @@
+main.rhm:8:1: `Order` v3 rejects some valid `Vendor.Order` v3 payloads: rule `n > 0` (7:5) can fail

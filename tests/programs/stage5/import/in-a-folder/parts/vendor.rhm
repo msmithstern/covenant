@@ -1,0 +1,6 @@
+#lang covenant
+import "../shared/base.rhm" as Base
+closed contract Order v3:
+  fields:
+    n: int
+connect Order v3 -> Base.Order v1

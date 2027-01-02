@@ -1,0 +1,4 @@
+#lang covenant
+import "vendor.rhm" as Vendor
+
+connect Inner.Order v1 -> Vendor.Order v3

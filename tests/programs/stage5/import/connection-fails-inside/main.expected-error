@@ -1,0 +1,1 @@
+vendor.rhm:10:1: `B` v1 rejects some valid `A` v1 payloads: rule `n > 5` (9:5) can fail

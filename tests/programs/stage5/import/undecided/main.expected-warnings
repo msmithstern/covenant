@@ -1,0 +1,1 @@
+warning: main.rhm:5:1: could not decide whether a valid `Vendor.Order` v3 payload can break rule `n > 5` (billing.rhm:6:5)

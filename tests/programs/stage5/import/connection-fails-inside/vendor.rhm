@@ -1,0 +1,10 @@
+#lang covenant
+closed contract A v1:
+  fields:
+    n: int
+closed contract B v1:
+  fields:
+    n: int
+  rules:
+    n > 5
+connect A v1 -> B v1

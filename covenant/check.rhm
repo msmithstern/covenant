@@ -426,10 +426,12 @@ fun name_of(r :: Rule) :: String:
   "`" +& (r.name || r.body.src.text) +& "`"
 
 // "`a` (7:5)", "`a` (7:5) and `b` (8:5)", "`a` (7:5), `b` (8:5) and `c` (9:5)"
-fun listed(rules :: List) :: String:
+// With `~from`, rules of another file than that one: "`a` (billing.rhm:7:5)"
+fun listed(rules :: List, ~from: from = #false) :: String:
   let names:
     for List (r :: Rule: rules):
-      name_of(r) +& " (" +& place_of(r).line +& ":" +& place_of(r).col +& ")"
+      let file = place_of(r).source
+      name_of(r) +& " (" +& (if from && file != from | file +& ":" | "") +& place_of(r).line +& ":" +& place_of(r).col +& ")"
   let last = names[names.length() - 1]
   if names.length() == 1
   | last

@@ -1,0 +1,6 @@
+#lang covenant
+closed contract Order v1:
+  fields:
+    n: int
+  rules:
+    n > 0

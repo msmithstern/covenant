@@ -2,7 +2,7 @@
 
 Covenant is a language for data contracts between services. A contract says what a payload must look like, including rules that relate fields to each other. It also covers how contracts change between versions and how old data migrates to new ones.
 
-It is under construction. So far, contracts are parsed and type-checked, their rules are checked with Z3 for conflicts and redundancy, and JSON payloads are validated against them. Versions of a contract are compared, and migrations between them are checked. There is no command for validating or migrating payloads yet, only functions that the tests call. Connections between services are checked too, if both contracts are in the same file; importing contracts from other files does not exist yet.
+It is under construction. So far, contracts are parsed and type-checked, their rules are checked with Z3 for conflicts and redundancy, and JSON payloads are validated against them. Versions of a contract are compared, and migrations between them are checked. There is no command for validating or migrating payloads yet, only functions that the tests call. Connections between services are checked too, also when their contracts are in different files.
 
 ```
 #lang covenant
@@ -91,7 +91,18 @@ t.rhm:12:1: `Invoice` v1 rejects some valid `Order` v1 payloads: rule `n > 5` (1
   producer payload: {"n": 1}
 ```
 
-An open producer may send fields that it doesn't declare. So it cannot be connected to a closed consumer, or to one that declares an optional field the producer doesn't. Migrations are not applied. Example programs: `tests/spec/programs/stage5/` and `tests/programs/stage5/`.
+An open producer may send fields that it doesn't declare. So it cannot be connected to a closed consumer, or to one that declares an optional field the producer doesn't. Migrations are not applied.
+
+The two contracts can be imported from other files (`covenant/imports.rhm`, `imports.rkt`):
+
+```
+import "vendor.rhm" as Vendor
+import "billing.rhm" as Billing
+
+connect Vendor.Order v3 -> Billing.Order v1
+```
+
+Imported files get all their own checks first. If one changes, compiling the importing file checks the connection again. Imported contracts can be used only in `connect`. Example programs: `tests/spec/programs/stage5/` and `tests/programs/stage5/`.
 
 ## Tests
 
@@ -101,7 +112,7 @@ An open producer may send fields that it doesn't declare. So it cannot be connec
 - `tests/programs/stage2/`: contracts, each with payloads that must be accepted and payloads that must be rejected with the exact messages.
 - `tests/programs/stage3/`: contracts that must compile silently, with exact warnings, or with an exact error.
 - `tests/programs/stage4/`: the same for versions, plus migrations with payloads before and after.
-- `tests/programs/stage5/`: the same for connections.
+- `tests/programs/stage5/`: the same for connections, and a folder for each program with imports.
 - `tests/unit/`: unit tests, including 500 random JSON trees written out and read back, random patterns compared with Racket's regexps, and valid programs and payloads damaged at random, which must never crash the checker or the validator.
 
 How the Z3 checks are tested:

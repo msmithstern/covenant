@@ -14,15 +14,24 @@
 
 (require (for-syntax racket/base
                      (only-in (lib "covenant/parse.rhm") parse_program)
+                     (only-in (lib "covenant/imports.rhm") load_imports)
+                     (only-in covenant/imports compile_import)
                      (only-in (lib "covenant/types.rhm") check_program)
                      (only-in (lib "covenant/connect.rhm") check_all)))
 
 (provide (rename-out [covenant-module-begin #%module-begin]))
 
+;; The full path of the program being compiled, for its imports. An unsaved
+;; program in DrRacket has none; its imports are looked for in the current folder.
+(define-for-syntax (file-of stx)
+  (define source (syntax-source stx))
+  (path->complete-path (if (path? source) source "unsaved")
+                       (or (current-load-relative-directory) (current-directory))))
+
 (define-syntax (covenant-module-begin stx)
   (syntax-case stx ()
     [(_ body)
-     (let ([program (parse_program #'body)])
+     (let ([program (load_imports (parse_program #'body) (file-of stx) compile_import)])
        (check_program program)
        (check_all program))]
     [(_) (void)])                       ; an empty file

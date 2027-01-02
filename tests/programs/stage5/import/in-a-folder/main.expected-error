@@ -1,0 +1,1 @@
+main.rhm:5:1: `Billing.Order` v1 rejects some valid `Vendor.Order` v3 payloads: rule `n > 0` (parts/billing.rhm:6:5) can fail

@@ -70,6 +70,7 @@ import:
 export:
   check_program
   find_contract
+  connected_contract
   without_null
 
 fun fail(at :: Place, message :: String):
@@ -106,14 +107,25 @@ fun check_program(p :: Program):
   for (m: p.migrations):
     check_migration(m, p.contracts)
   for (c: p.connections):
-    check_ref(c.producer, p.contracts)
-    check_ref(c.consumer, p.contracts)
+    check_ref(c.producer, p)
+    check_ref(c.consumer, p)
 
 // A connection must name contracts that exist. Whether their fields fit is
 // found by connect.rhm.
-fun check_ref(r :: ContractRef, contracts :: List):
-  unless find_contract(contracts, r.name, r.version)
-  | fail(r.at, "there is no contract `" +& r.name +& "` v" +& r.version)
+fun check_ref(r :: ContractRef, p :: Program):
+  when r.prefix && !find_import(p, r.prefix)
+  | fail(r.at, "nothing is imported as `" +& r.prefix +& "`")
+  unless connected_contract(p, r)
+  | fail(r.at, "there is no contract " +& r.shown())
+
+fun find_import(p :: Program, prefix :: String) :: maybe(Import):
+  p.imports.find(fun (i :: Import): i.name == prefix)
+
+// The contract that a connection names, or #false: one of this file, or with a
+// prefix, one of that import.
+fun connected_contract(p :: Program, r :: ContractRef) :: maybe(Contract):
+  let contracts = if r.prefix | (find_import(p, r.prefix) :: Import).contracts | p.contracts
+  find_contract(contracts, r.name, r.version)
 
 // ------------------------------------------------------- finding fields
 

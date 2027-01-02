@@ -1,0 +1,1 @@
+main.rhm:5:1: `Billing.Order` v1 rejects some valid `Vendor.Order` v3 payloads: rule `total > 0` (billing.rhm:9:5) can fail

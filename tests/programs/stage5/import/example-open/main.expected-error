@@ -1,0 +1,1 @@
+main.rhm:5:1: `Vendor.Order` v3 is open, so it also accepts an undeclared `note` of any type, but `Billing.Order` v1 declares `note` as string; declare `note` in `Vendor.Order` v3 or make it closed

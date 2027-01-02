@@ -1,0 +1,1 @@
+vendor.rhm:6:5: rule `n > 5 AND n < 3` can never hold
